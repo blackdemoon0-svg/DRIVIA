@@ -3,7 +3,7 @@
  *
  * Why a fake and not the database: the tests must run without network and
  * without a Supabase project. Why *faithful*: the whole point of migration
- * `0004_voice_usage.sql` is that the guarantees live in the database, so a fake
+ * `20261125164744_voice_usage.sql` is that the guarantees live in the database, so a fake
  * that is more permissive than the SQL would let a regression pass.
  *
  * ─────────────────────────────────────────────────────────────────────────────

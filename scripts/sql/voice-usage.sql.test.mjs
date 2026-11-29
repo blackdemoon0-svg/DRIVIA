@@ -1,5 +1,5 @@
 /**
- * Migration `0004_voice_usage.sql` (v3), exécutée dans un VRAI PostgreSQL 16.
+ * Migration `20261125164744_voice_usage.sql` (v3), exécutée dans un VRAI PostgreSQL 16.
  *
  * ─────────────────────────────────────────────────────────────────────────────
  *  POURQUOI CE TEST EXISTE
@@ -20,7 +20,7 @@
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
 
-const MIGRATION = new URL("../../supabase/migrations/0004_voice_usage.sql", import.meta.url);
+const MIGRATION = new URL("../../supabase/migrations/20261125164744_voice_usage.sql", import.meta.url);
 
 let checks = 0;
 function pass(label) {

@@ -40,7 +40,7 @@ import {
  *      call, so a Découverte request costs nothing;
  *   4. quota reservation — seconds are reserved up front, IN POSTGRES, so the
  *      reservation is atomic and shared by every instance (migration
- *      0004_voice_usage.sql). The database also refuses a second open session
+ *      20261125164744_voice_usage.sql). The database also refuses a second open session
  *      for the same account, which is what makes two tabs harmless;
  *   5. provider call — and, if it fails, the reservation is immediately given
  *      back: a failed session must not eat the user's allowance.

@@ -23,7 +23,7 @@ compte** et **enregistré sur le compte**.
 | `server/ai/voiceCatalog.ts` | Le catalogue des voix, source unique ; résolution et validation d'un identifiant ; modèle et cible de délégation |
 | `server/voiceUsage.ts` | Appels aux fonctions SQL `voice_*` : réservation, règlement, remboursement. Aucun état local |
 | ~~`server/voiceSessions.ts`~~ | **Supprimé** : le registre en mémoire est remplacé par la table `voice_sessions` |
-| `supabase/migrations/0004_voice_usage.sql` | Tables `voice_usage_daily` et `voice_sessions`, cinq fonctions, RLS. **Non exécutée** |
+| `supabase/migrations/20261125164744_voice_usage.sql` | Tables `voice_usage_daily` et `voice_sessions`, cinq fonctions, RLS. **Non exécutée** |
 | `scripts/sql/voice-usage.sql.test.mjs` | 20 contrôles : exécute la migration dans un PostgreSQL 16 réel (PGlite) et prouve les garanties, y compris la concurrence |
 | `api/_liveConfig.ts` | Construction de la configuration de session (modèle, voix, consignes, délégation). Préfixe `_` : ce n'est pas une route |
 | `api/voice-session.ts` | `POST` une offre SDP → authentification → validation de la voix → quota → session Live → réponse SDP |
@@ -102,7 +102,7 @@ catalogue, sinon `brise`. `PUT { voice }` valide puis écrit
 
 Le compteur vivait dans un `Map` par instance : perdu au redémarrage, et non
 partagé — 30 minutes **par instance** au lieu de 30 minutes par jour. Il vit
-désormais dans Postgres (`0004_voice_usage.sql`).
+désormais dans Postgres (`20261125164744_voice_usage.sql`).
 
 Formules : Découverte **0**, Plus **10**, Pro **30** minutes par jour UTC.
 
@@ -273,7 +273,7 @@ session active arrivée à sa réservation. Un test vérifie ce chemin.
 ### Migration rejouable, sans perte
 
 Une migration qui commence par `DROP TABLE IF EXISTS` n'est pas idempotente :
-elle **détruit** l'historique au second passage. `0004_voice_usage.sql` a été
+elle **détruit** l'historique au second passage. `20261125164744_voice_usage.sql` a été
 réécrite pour ne plus rien supprimer :
 
 - `create table if not exists` pour les deux tables ;
@@ -365,7 +365,7 @@ environnement, pas dans le code :
   quatre fermetures **simultanées**. Ce n'est pas deux instances Vercel : c'est
   deux sessions Postgres concurrentes sur les mêmes lignes. C'est le niveau de
   preuve disponible ici, et il est honnête de le dire ainsi.
-- **La migration n'est pas appliquée.** `0004_voice_usage.sql` est proposée,
+- **La migration n'est pas appliquée.** `20261125164744_voice_usage.sql` est proposée,
   testée sur PostgreSQL 16, **jamais exécutée sur Supabase**. Tant qu'elle ne
   l'est pas, les routes renvoient `503 voice_store_unavailable` (le message
   nomme la migration).
@@ -385,7 +385,7 @@ environnement, pas dans le code :
 
 - Aucune variable d'environnement nouvelle : `VEYVRO_AI_API_KEY`,
   `VEYVRO_AI_BASE_URL`, et les trois clés Supabase existantes.
-- **Une migration SQL devient nécessaire** : `0004_voice_usage.sql`. Non
+- **Une migration SQL devient nécessaire** : `20261125164744_voice_usage.sql`. Non
   exécutée. Sans elle, la voix répond `503 voice_store_unavailable`, elle ne
   retombe pas silencieusement sur l'ancien comportement.
 - La voix est figée pour la durée d'une session GPT-Live : changer de voix

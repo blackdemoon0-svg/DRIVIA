@@ -238,7 +238,7 @@ export function resetQuotas(): void {
 // 30 minutes per instance.
 //
 // It now lives in `public.voice_usage_daily` and `public.voice_sessions`
-// (migration `0004_voice_usage.sql`), behind the `voice_*` functions, called from
+// (migration `20261125164744_voice_usage.sql`), behind the `voice_*` functions, called from
 // `server/voiceUsage.ts`. The database enforces what memory could not:
 //   • an atomic reservation, with the condition inside the UPDATE;
 //   • one open session per account, by partial unique index;
@@ -252,7 +252,7 @@ export function resetQuotas(): void {
  *
  * It is NOT the amount reserved. The reservation is the whole remaining
  * allowance capped by the hard session ceiling — see `voice_reserve` in
- * `0004_voice_usage.sql`. Reserving a flat 60 s while a session may run for an
+ * `20261125164744_voice_usage.sql`. Reserving a flat 60 s while a session may run for an
  * hour let a Pro account with 60 s left open a 20-minute conversation and
  * overrun its quota.
  *

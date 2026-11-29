@@ -9,7 +9,7 @@
  * believed the account had its full daily allowance. A Pro account could
  * therefore consume 30 minutes per instance rather than 30 minutes a day.
  *
- * The truth now lives in Postgres (migration `0004_voice_usage.sql`), where the
+ * The truth now lives in Postgres (migration `20261125164744_voice_usage.sql`), where the
  * rules that matter are enforced by the database itself:
  *
  *   • one open session per account — a partial unique index, not a check in
@@ -90,7 +90,7 @@ async function callVoiceFunction(
     // the alternative is a mystifying "voice unavailable" in production.
     const hint =
       response.status === 404
-        ? " (migration 0004_voice_usage.sql is probably not applied)"
+        ? " (migration voice_usage.sql is probably not applied)"
         : "";
     throw new VoiceStoreUnavailableError(
       `Supabase RPC ${name} failed (${response.status})${hint}.`,

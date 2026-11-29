@@ -204,7 +204,7 @@ pass("interface et hook : Gallery/Camera, aperçu, Save photo, bascule, suppress
 // ---------------------------------------------------------------------------
 // 9. Migration SQL
 // ---------------------------------------------------------------------------
-const sql = read("supabase/migrations/0003_avatars_storage.sql");
+const sql = read("supabase/migrations/20261121231521_avatars_storage.sql");
 assert.match(sql, /insert into storage\.buckets/i);
 assert.match(sql, /'avatars'/);
 assert.match(sql, /5242880/);

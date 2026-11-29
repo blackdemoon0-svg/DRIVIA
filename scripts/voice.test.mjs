@@ -589,7 +589,7 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
       ),
     (error) =>
       error instanceof voiceUsage.VoiceStoreUnavailableError &&
-      /0004_voice_usage/.test(error.message),
+      /voice_usage\.sql/.test(error.message),
     "une migration absente doit être nommée dans l'erreur",
   );
   pass("stockage : une migration non appliquée est signalée explicitement (404)");
