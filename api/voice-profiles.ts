@@ -4,6 +4,7 @@ import {
   resolveIdentity,
   IdentityUnavailableError,
 } from "../server/access.js";
+import { limitsFor } from "../src/lib/planLimits.js";
 import { DEFAULT_VOICE_ID, listVoices, publicVoice, resolveVoice } from "../server/ai/voiceCatalog.js";
 
 /**
@@ -164,10 +165,18 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   }
 
   if (request.method === "GET") {
+    // `voiceMinutesPerDay` is exposed so the browser can hide the Live button
+    // for a plan with no voice allowance, instead of offering a control whose
+    // only outcome is a server-side refusal. It is the plan's limit, not an
+    // allowance already spent — the spend stays server-side and is never
+    // mirrored here, so a stale client cannot gain anything by ignoring it.
+    const access = await authorizeRequest(authorization).catch(() => null);
+    const voiceMinutesPerDay = access?.ok ? limitsFor(access.plan).voiceMinutesPerDay : null;
     return response.status(200).json({
       defaultVoice: DEFAULT_VOICE_ID,
       voices: catalogue,
       selected: readStoredVoice(identity.metadata) ?? DEFAULT_VOICE_ID,
+      voiceMinutesPerDay,
     });
   }
 

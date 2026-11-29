@@ -16,7 +16,15 @@ import { MicIcon, MicOffIcon } from './Icons'
 
 export default function VoiceLiveButton({ session, accessToken, history = [], disabled = false }) {
   const enabled = Boolean(accessToken)
-  const { voices, selected, loading, saving, error: preferenceError, choose } = useVoicePreference({
+  const {
+    voices,
+    selected,
+    loading,
+    saving,
+    error: preferenceError,
+    choose,
+    voiceMinutesPerDay,
+  } = useVoicePreference({
     session,
     accessToken,
   })
@@ -77,7 +85,12 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
     }
   }
 
-  if (!enabled) return null
+  // Une formule sans voix n'affiche pas le bouton : le serveur refuserait de
+  // toute façon avant tout appel au fournisseur, et un bouton qui ne peut que
+  // produire un refus est un mensonge à l'utilisateur. `null` (limite encore
+  // inconnue) laisse le bouton en place — on ne masque que sur un zéro avéré.
+  const noVoiceAllowance = voiceMinutesPerDay === 0
+  if (!enabled || noVoiceAllowance) return null
 
   const live = status === 'live'
   const connecting = status === 'connecting'

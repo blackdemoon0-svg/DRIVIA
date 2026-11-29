@@ -754,6 +754,11 @@ function proPlan() {
   return [{ user_id: USER, plan: "pro", status: "active", current_period_ends_at: days(20) }];
 }
 
+/** Formule gratuite : 0 minute de voix — le bouton Live doit disparaître. */
+function decouvertePlan() {
+  return [{ user_id: USER, plan: "decouverte", status: "active", current_period_ends_at: days(20) }];
+}
+
 {
   applyEnv();
   resetQuotas();
@@ -1479,6 +1484,47 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
     assert.equal(out.status, 200);
     assert.equal(out.body.selected, DEFAULT_VOICE_ID, "sans préférence, brise est proposée");
     pass("/api/voice-profiles : compte sans préférence → brise");
+  }
+
+  // Le bouton Live est masqué côté client sur `voiceMinutesPerDay === 0`. La
+  // route doit donc ANNONCER la limite de la formule, sinon le client ne peut
+  // pas distinguer « zéro minute » de « limite inconnue » et afficherait un
+  // bouton voué au refus serveur.
+  {
+    installStub({ rows: proPlan() });
+    const out = await callProfiles({ token: TOKEN });
+    assert.equal(
+      out.body.voiceMinutesPerDay,
+      30,
+      "la limite vocale de la formule Pro est annoncée (30 min)",
+    );
+    assert.equal(typeof out.body.voiceMinutesPerDay, "number");
+    pass("/api/voice-profiles : la limite vocale de la formule est annoncée (pro = 30)");
+  }
+
+  // Une formule sans voix annonce 0 — c'est ce zéro qui pilote le masquage.
+  {
+    installStub({ rows: decouvertePlan() });
+    const out = await callProfiles({ token: TOKEN });
+    assert.equal(
+      out.body.voiceMinutesPerDay,
+      0,
+      "Découverte annonce 0 minute : le bouton Live sera masqué",
+    );
+    pass("/api/voice-profiles : Découverte annonce 0 minute → bouton Live masqué");
+  }
+
+  // Un visiteur anonyme ne reçoit aucune limite : le bouton n'est pas rendu
+  // de toute façon (pas de jeton), et deviner une formule n'aurait aucun sens.
+  {
+    installStub({ rows: proPlan() });
+    const out = await callProfiles();
+    assert.equal(
+      out.body.voiceMinutesPerDay,
+      null,
+      "aucune limite annoncée à un visiteur anonyme",
+    );
+    pass("/api/voice-profiles : visiteur anonyme → aucune limite annoncée");
   }
 
   // Compte avec préférence enregistrée : elle est renvoyée telle quelle.
