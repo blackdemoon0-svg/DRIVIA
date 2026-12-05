@@ -80,6 +80,8 @@ export default function AudioDiagnostic({ onBack }) {
 
   const [checks, setChecks] = useState(INITIAL_CHECKS)
   const [limiter, setLimiter] = useState({ status: STATUS.idle, detail: null })
+  // Dernier refus du fournisseur, tel que la route le publie (déjà expurgé).
+  const [rejection, setRejection] = useState(null)
   const [stage, setStage] = useState(null)
   const [busy, setBusy] = useState(null)
   const [report, setReport] = useState('')
@@ -119,6 +121,7 @@ export default function AudioDiagnostic({ onBack }) {
           return
         }
         const { apiKey, baseUrl, missing } = data.voice
+        if (data.lastProviderRejection) setRejection(data.lastProviderRejection)
         const limiter = data.previewLimiter
         if (data.voice.ready) {
           setCheck(
@@ -491,6 +494,22 @@ export default function AudioDiagnostic({ onBack }) {
               <span className="diag-row-detail">{limiter.detail ?? statusLabel(limiter.status)}</span>
             </div>
           </li>
+          {/* Dernier refus du fournisseur : le champ fautif, jamais la valeur.
+              Sans cette ligne, il fallait fouiller les logs Vercel — auxquels on
+              n'a pas toujours accès — pour savoir ce qui était refusé. */}
+          {rejection ? (
+            <li className="diag-row">
+              <Dot status={STATUS.fail} />
+              <div className="diag-row-body">
+                <span className="diag-row-label">
+                  Dernier refus du fournisseur (HTTP {rejection.status})
+                </span>
+                <span className="diag-row-detail">
+                  champ : {rejection.param} · code : {rejection.code} · {rejection.message}
+                </span>
+              </div>
+            </li>
+          ) : null}
         </ul>
       </section>
 

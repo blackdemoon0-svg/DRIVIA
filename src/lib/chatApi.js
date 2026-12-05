@@ -305,10 +305,22 @@ export function voiceErrorMessage(error) {
     return "La conversation vocale n'est pas disponible pour ce compte pour le moment."
   if (code === 'identity_unavailable') return 'Le service de compte est momentanément indisponible. Réessayez.'
   if (code === 'invalid_offer') return 'La connexion audio n’a pas pu être préparée. Réessayez.'
-  if (code === 'invalid_session')
-    return error?.rejectedParam
-      ? `Le fournisseur vocal a refusé la session (champ : ${error.rejectedParam}).`
-      : 'Le fournisseur vocal a refusé la session. Le détail est dans la réponse du serveur.'
+  if (code === 'invalid_session') {
+    // ── Ne JAMAIS remplacer un message détaillé par un renvoi ────────────────
+    // Le serveur rédige déjà un message utile, qui nomme le champ refusé et
+    // reprend le texte du fournisseur. Le client l'affichait comme « le détail
+    // est dans la réponse du serveur » — une consigne que l'utilisateur ne peut
+    // pas suivre, puisqu'il n'a pas accès à cette réponse. On préfère donc le
+    // message du serveur dès qu'il existe.
+    const fromServer = typeof error?.message === 'string' ? error.message.trim() : ''
+    if (error?.rejectedParam) {
+      return `Le fournisseur vocal a refusé la session (champ : ${error.rejectedParam}).`
+    }
+    if (fromServer && !/^Le service vocal a renvoyé une erreur\.?$/.test(fromServer)) {
+      return fromServer
+    }
+    return 'Le fournisseur vocal a refusé la session, sans préciser le champ. Réessayez.'
+  }
   // Causes de configuration : elles doivent être nommées, pas noyées dans un
   // « réessayez plus tard » que rien ne résoudra. Ce sont des défauts de
   // déploiement, pas des aléas réseau.

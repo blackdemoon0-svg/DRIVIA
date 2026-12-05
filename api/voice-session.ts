@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { recordVoiceRejection } from "./voice-readiness.js";
 import { authorizeRequest, IdentityUnavailableError, readAccessEnv } from "../server/access.js";
 import {
   activateVoiceSession,
@@ -330,6 +331,76 @@ export async function createLiveSession(options: {
 }
 
 /** Map an upstream failure to the code the interface already understands. */
+/**
+ * Journal serveur d'un refus du fournisseur — expurgé et borné.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  POURQUOI CETTE FONCTION EXISTE
+ * ─────────────────────────────────────────────────────────────────────────────
+ * La route ne journalisait RIEN. Quand le fournisseur refusait une session, son
+ * `message` et son `param` — les deux seules informations qui permettent de
+ * corriger — disparaissaient avec la requête. Il ne restait que ce que le client
+ * affichait, et un diagnostic devenait impossible.
+ *
+ * Ce qui est journalisé : le statut, `error.type`, `error.code`, `error.param`,
+ * et `error.message` tronqué puis expurgé. Ce qui ne l'est JAMAIS : la clé, les
+ * en-têtes d'autorisation, le SDP, l'identifiant de sécurité, l'identifiant
+ * utilisateur.
+ *
+ * Le message du fournisseur peut citer la valeur fautive — par exemple
+ * « Invalid value: 'sk-…' » si un secret était mal placé. Il est donc expurgé
+ * avant d'être écrit, avec des motifs précis, puis tronqué à 300 caractères.
+ */
+export function safeProviderLogLine(
+  status: number,
+  payload: unknown,
+): string {
+  const rawError =
+    typeof payload === "object" && payload !== null && "error" in payload
+      ? (payload as { error?: unknown }).error
+      : null;
+  const obj =
+    typeof rawError === "object" && rawError !== null
+      ? (rawError as Record<string, unknown>)
+      : {};
+  const pick = (key: string, max: number): string => {
+    const value = obj[key];
+    if (typeof value !== "string" || !value) return "-";
+    return redactProviderText(value).slice(0, max);
+  };
+  return [
+    `voice_provider_rejected status=${status}`,
+    `type=${pick("type", 60)}`,
+    `code=${pick("code", 60)}`,
+    `param=${pick("param", 120)}`,
+    `message="${pick("message", 300)}"`,
+  ].join(" ");
+}
+
+/**
+ * Retire d'un texte tout ce qui pourrait être un secret ou une donnée personnelle.
+ *
+ * Volontairement conservateur : dans le doute, on masque. Un message tronqué
+ * reste utile ; un secret journalisé ne peut plus être retiré des logs.
+ */
+export function redactProviderText(text: string): string {
+  return text
+    // Clés d'API, quel que soit leur préfixe connu.
+    .replace(/\b(sk|rk|pk)-[A-Za-z0-9_-]{8,}/g, "[clé masquée]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]+/gi, "[autorisation masquée]")
+    // JWT (trois segments base64url) : jeton d'accès Supabase, entre autres.
+    .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "[jeton masqué]")
+    // Adresses e-mail.
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[e-mail masqué]")
+    // Un SDP collé dans un message d'erreur (lignes v=0 / m=audio / a=).
+    .replace(/v=0[\s\S]*/g, "[sdp masqué]")
+    // UUID (identifiants de session, d'utilisateur).
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "[id masqué]")
+    // Retours à la ligne : un log tient sur une ligne, donc sur une entrée.
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function classifyLiveError(
   status: number,
   payload: unknown,
@@ -342,6 +413,30 @@ export function classifyLiveError(
     typeof rawError === "object" && rawError !== null
       ? (rawError as Record<string, unknown>)
       : null;
+
+  // Une seule ligne par refus, expurgée et bornée. Sans elle, le détail du
+  // fournisseur disparaît avec la requête et aucun diagnostic n'est possible.
+  try {
+    console.warn(safeProviderLogLine(status, payload));
+    // Et une trace consultable sans accès aux logs, publiée par
+    // /api/voice-readiness. Jamais de valeur : le texte est déjà expurgé.
+    const errObj =
+      typeof rawError === "object" && rawError !== null
+        ? (rawError as Record<string, unknown>)
+        : {};
+    const str = (value: unknown): string => (typeof value === "string" ? value : "");
+    recordVoiceRejection({
+      at: new Date().toISOString(),
+      status,
+      type: str(errObj.type),
+      code: str(errObj.code),
+      param: str(errObj.param),
+      message: redactProviderText(str(errObj.message)),
+    });
+  } catch {
+    // La journalisation ne doit jamais faire échouer une requête vocale.
+  }
+
   const upstreamCode = typeof errorObj?.code === "string" ? errorObj.code.toLowerCase() : "";
   const upstreamMessage =
     typeof errorObj?.message === "string" ? errorObj.message.toLowerCase() : "";

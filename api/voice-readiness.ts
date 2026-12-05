@@ -71,6 +71,51 @@ function baseUrlReport(): {
   };
 }
 
+/**
+ * Dernier refus du fournisseur, gardé en mémoire de l'instance.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  POURQUOI CE N'EST PAS UN LOG
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Les logs Vercel ne sont pas consultables depuis l'environnement de l'agent, et
+ * l'exploitant n'a pas non plus à les fouiller pour savoir quel champ est refusé.
+ * Ce module garde donc le DERNIER refus, expurgé, et cette route le publie :
+ * le diagnostic devient visible là où l'on regarde déjà, sans accès aux logs.
+ *
+ * Limites assumées, énoncées plutôt que masquées :
+ *  - une seule entrée, la plus récente : ce n'est pas un historique ;
+ *  - par instance : une fonction « serverless » froide ne saura rien ;
+ *  - jamais de valeur secrète : la ligne est déjà expurgée à la source.
+ */
+export type VoiceRejection = {
+  at: string;
+  status: number;
+  type: string;
+  code: string;
+  param: string;
+  message: string;
+};
+
+const MAX_FIELD = 300;
+let lastRejection: VoiceRejection | null = null;
+
+/** Appelé par la route vocale quand le fournisseur refuse. */
+export function recordVoiceRejection(rejection: VoiceRejection): void {
+  lastRejection = {
+    at: rejection.at,
+    status: rejection.status,
+    type: (rejection.type || "-").slice(0, 60),
+    code: (rejection.code || "-").slice(0, 60),
+    param: (rejection.param || "-").slice(0, 120),
+    message: (rejection.message || "-").slice(0, MAX_FIELD),
+  };
+}
+
+/** Le dernier refus connu, ou `null` si aucun n'a eu lieu sur cette instance. */
+export function lastVoiceRejection(): VoiceRejection | null {
+  return lastRejection;
+}
+
 /** First defined, non-empty variable among aliases (same rule as the other routes). */
 function readEnvVar(...names: string[]): string | undefined {
   for (const name of names) {
@@ -177,6 +222,9 @@ export default async function handler(request: ApiRequest, response: ApiResponse
     // voice mode, a missing table stops the previews. Both are reported so one
     // page answers both, instead of "retry later".
     previewLimiter,
+    // Le dernier refus du fournisseur, expurgé. `null` signifie « rien sur cette
+    // instance », pas « aucun refus n'a jamais eu lieu » : c'est écrit ainsi.
+    lastProviderRejection: lastVoiceRejection(),
     note:
       voiceReady
         ? "Le fournisseur vocal est configuré sur ce déploiement."

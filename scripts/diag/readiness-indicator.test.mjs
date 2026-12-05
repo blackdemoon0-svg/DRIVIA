@@ -29,6 +29,7 @@ globalThis.fetch = async (url) => {
         baseUrl: { value: "https://api.openai.com/v1", endsWithV1: true },
         ready: scenario.ready, missing: scenario.ready ? [] : ["VEYVRO_AI_API_KEY"],
       },
+      lastProviderRejection: scenario.rejection ?? null,
       previewLimiter: {
         projectRef: "jpxiextqorlsfmilctpc",
         table: scenario.limiter ?? "present",
@@ -69,5 +70,24 @@ await run(
   /Compteur d'aperçus présent en base[\s\S]*preview_usage absente/,
 );
 scenario.limiter = "present";
+
+// Le champ refusé doit être lisible SANS accès aux logs Vercel.
+scenario.rejection = {
+  at: "2026-12-05T22:00:00.000Z",
+  status: 400,
+  type: "invalid_request_error",
+  code: "invalid_value",
+  param: "session.delegation.responses.reasoning.effort",
+  message: "Invalid value for 'reasoning.effort'",
+};
+// Le JSX découpe le texte en plusieurs nœuds (« champ : », puis la valeur) :
+// la chaîne contiguë n'apparaît donc jamais dans l'arbre. On vérifie les deux
+// parties séparément, ce qui est plus strict que de chercher une phrase.
+await run(
+  "dernier refus → le voyant et le champ fautif sont affichés",
+  true,
+  /Dernier refus du fournisseur[\s\S]*session\.delegation\.responses\.reasoning\.effort/,
+);
+scenario.rejection = null;
 console.log(`\n  ${fail === 0 ? "✅" : "❌"} ${pass}/${pass + fail} — voyant de configuration réel`);
 process.exit(fail === 0 ? 0 : 1);

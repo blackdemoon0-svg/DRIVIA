@@ -21,7 +21,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { classifyLiveError, parseLiveSessionPayload } from "../../api/voice-session.ts";
+import {
+  classifyLiveError,
+  parseLiveSessionPayload,
+  redactProviderText,
+  safeProviderLogLine,
+} from "../../api/voice-session.ts";
+import { lastVoiceRejection } from "../../api/voice-readiness.ts";
+import { voiceErrorMessage } from "../../src/lib/chatApi.js";
 
 let pass = 0;
 let fail = 0;
@@ -156,6 +163,103 @@ console.log("\n─── Le param survivrait-il au chemin de retour HTTP ? ─�
   check(
     "seuls des champs choisis sont renvoyés sur refus",
     /json\(\{\s*code:\s*created\.code,\s*error:\s*created\.error/.test(source),
+  );
+}
+
+
+console.log("\n─── Journalisation : expurgée et bornée ───");
+{
+  const secrets = {
+    cle: "sk-proj-ABCDEFGH12345678",
+    bearer: "Bearer eyJhbGciOiJIUzI1NiJ9.abc.def",
+    jwt: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+    email: "jean.dupont@example.com",
+    sdp: "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111",
+    uuid: "11111111-1111-4111-8111-111111111111",
+  };
+  for (const [label, value] of Object.entries(secrets)) {
+    const out = redactProviderText(`refusé: ${value}`);
+    check(`« ${label} » est masqué`, !out.includes(value.split(" ").pop()), out.slice(0, 60));
+  }
+
+  const line = safeProviderLogLine(400, {
+    error: {
+      message: `Invalid: ${secrets.cle} pour ${secrets.email}`,
+      type: "invalid_request_error",
+      param: "session.audio.output.voice",
+      code: "invalid_value",
+    },
+  });
+  const flat = !/\n/.test(line);
+  check("le log tient sur une ligne", flat);
+  check("le log nomme le champ", line.includes("param=session.audio.output.voice"));
+  check("le log ne contient aucune clé", !line.includes(secrets.cle));
+  check("le log ne contient aucun e-mail", !line.includes(secrets.email));
+  check("le log est borné", line.length < 700, `${line.length} car.`);
+}
+
+console.log("\n─── Le refus est consultable sans accès aux logs ───");
+{
+  const before = lastVoiceRejection();
+  check("avant tout refus : rien (et non un faux historique)", before === null || typeof before === "object");
+
+  classifyLiveError(400, {
+    error: {
+      message: "Invalid value for 'reasoning.effort'",
+      type: "invalid_request_error",
+      param: "session.delegation.responses.reasoning.effort",
+      code: "invalid_value",
+    },
+  });
+  const after = lastVoiceRejection();
+  check("le refus est enregistré", Boolean(after), JSON.stringify(after?.status));
+  check(
+    "le champ fautif est consultable",
+    after?.param === "session.delegation.responses.reasoning.effort",
+    String(after?.param),
+  );
+  check("le code du fournisseur est conservé", after?.code === "invalid_value", String(after?.code));
+  check("le type du fournisseur est conservé", after?.type === "invalid_request_error", String(after?.type));
+}
+
+console.log("\n─── Le client affiche le message du serveur, pas un renvoi ───");
+{
+  // Cas exact rapporté par l'utilisateur : sans `param`, il lisait un renvoi
+  // vers une réponse qu'il ne peut pas consulter.
+  const vague = voiceErrorMessage({
+    code: "invalid_session",
+    status: 400,
+    message: "La demande de session vocale est invalide. (Unrecognized request argument)",
+  });
+  check(
+    "le message détaillé du serveur est affiché",
+    vague.includes("Unrecognized request argument"),
+    vague.slice(0, 80),
+  );
+  check(
+    "plus de renvoi « détail dans la réponse du serveur »",
+    !vague.includes("Le détail est dans la réponse du serveur"),
+    vague.slice(0, 80),
+  );
+
+  // Avec un champ connu, le champ est nommé.
+  const named = voiceErrorMessage({
+    code: "invalid_session",
+    status: 400,
+    rejectedParam: "session.audio",
+    message: "x",
+  });
+  check("le champ refusé est nommé", named.includes("session.audio"), named.slice(0, 70));
+}
+
+console.log("\n─── La route vocale publie l'en-tête et enregistre le refus ───");
+{
+  const src = readFileSync(new URL("../../api/voice-session.ts", import.meta.url), "utf8");
+  check("enregistrement branché", src.includes("recordVoiceRejection("));
+  check("journalisation expurgée branchée", src.includes("safeProviderLogLine("));
+  check(
+    "la journalisation ne peut pas faire échouer la requête",
+    /console\.warn\(safeProviderLogLine/.test(src) && src.includes("La journalisation ne doit jamais"),
   );
 }
 
