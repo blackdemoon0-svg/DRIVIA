@@ -79,6 +79,7 @@ export default function AudioDiagnostic({ onBack }) {
   const { play, stop, hasRecording } = useVoicePreview({ accessToken })
 
   const [checks, setChecks] = useState(INITIAL_CHECKS)
+  const [limiter, setLimiter] = useState({ status: STATUS.idle, detail: null })
   const [stage, setStage] = useState(null)
   const [busy, setBusy] = useState(null)
   const [report, setReport] = useState('')
@@ -118,6 +119,7 @@ export default function AudioDiagnostic({ onBack }) {
           return
         }
         const { apiKey, baseUrl, missing } = data.voice
+        const limiter = data.previewLimiter
         if (data.voice.ready) {
           setCheck(
             'config',
@@ -126,6 +128,18 @@ export default function AudioDiagnostic({ onBack }) {
           )
         } else {
           setCheck('config', STATUS.fail, `Manque : ${missing.join(', ')} — à ajouter dans Vercel puis redéployer.`)
+        }
+        // Le limiteur d'aperçus est une SECONDE cause, indépendante de la clé :
+        // sans sa table, chaque aperçu répond 503 et le symptôme ressemble à un
+        // problème audio. Il a donc son propre état, affiché même si la clé est bonne.
+        if (limiter) {
+          setLimiter(
+            limiter.table === 'present'
+              ? { status: STATUS.pass, detail: `${limiter.detail} (projet ${limiter.projectRef ?? 'inconnu'})` }
+              : limiter.table === 'absent'
+                ? { status: STATUS.fail, detail: limiter.detail }
+                : { status: STATUS.unknown, detail: limiter.detail },
+          )
         }
       } catch (err) {
         if (alive) setCheck('config', STATUS.fail, `Route injoignable : ${err?.message ?? 'inconnu'}`)
@@ -467,6 +481,16 @@ export default function AudioDiagnostic({ onBack }) {
               </div>
             </li>
           ))}
+          {/* Seconde cause, indépendante de la clé : le compteur d'aperçus.
+              Elle est affichée à part pour que « clé OK mais aperçu cassé »
+              ne laisse jamais croire que tout va bien. */}
+          <li className="diag-row">
+            <Dot status={limiter.status} />
+            <div className="diag-row-body">
+              <span className="diag-row-label">Compteur d'aperçus présent en base</span>
+              <span className="diag-row-detail">{limiter.detail ?? statusLabel(limiter.status)}</span>
+            </div>
+          </li>
         </ul>
       </section>
 

@@ -29,6 +29,13 @@ globalThis.fetch = async (url) => {
         baseUrl: { value: "https://api.openai.com/v1", endsWithV1: true },
         ready: scenario.ready, missing: scenario.ready ? [] : ["VEYVRO_AI_API_KEY"],
       },
+      previewLimiter: {
+        projectRef: "jpxiextqorlsfmilctpc",
+        table: scenario.limiter ?? "present",
+        detail: scenario.limiter === "absent"
+          ? "Table preview_usage absente : l'aperçu échouera en 503 limiter_unavailable. Migration à appliquer."
+          : "Table preview_usage présente (HTTP 200, 0 ligne lue, aucun crédit consommé).",
+      },
     }), { status: 200, headers: { "Content-Type": "application/json" } });
   }
   return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
@@ -52,5 +59,15 @@ const run = async (label, ready, expect) => {
 };
 await run("clé présente → voyant vert avec le nom", true, /VEYVRO_AI_API_KEY présente \(51 caractères\)/);
 await run("clé absente → voyant rouge nommant la variable", false, /Manque : VEYVRO_AI_API_KEY/);
+
+// La seconde cause doit apparaître même quand la clé est bonne : c'est le cas
+// exact où l'utilisateur croyait que tout était configuré.
+scenario.limiter = "absent";
+await run(
+  "clé bonne + table absente → le limiteur est nommé, pas masqué",
+  true,
+  /Compteur d'aperçus présent en base[\s\S]*preview_usage absente/,
+);
+scenario.limiter = "present";
 console.log(`\n  ${fail === 0 ? "✅" : "❌"} ${pass}/${pass + fail} — voyant de configuration réel`);
 process.exit(fail === 0 ? 0 : 1);

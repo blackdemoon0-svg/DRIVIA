@@ -71,6 +71,67 @@ function baseUrlReport(): {
   };
 }
 
+/** First defined, non-empty variable among aliases (same rule as the other routes). */
+function readEnvVar(...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Does the preview limiter's table exist in the project this deployment uses?
+ *
+ * `claimPreview` fails CLOSED: if `preview_claim` or `preview_usage` is missing,
+ * every preview answers 503 `limiter_unavailable` and the user is told the sample
+ * could not be played. That is exactly what happened, and it was invisible: the
+ * symptom looks like an audio problem.
+ *
+ * The check is a READ of zero rows (`limit=0`), so it consumes no preview credit
+ * and starts no session. A 404 from PostgREST means the table is absent (code
+ * PGRST205); any other answer means it exists, even when RLS hides its rows.
+ * Only the project reference is reported — the project ref is public (it appears
+ * in every browser request), never the host or a key.
+ */
+async function previewLimiterReport(): Promise<{
+  projectRef: string | null;
+  table: "present" | "absent" | "unknown";
+  detail: string;
+}> {
+  const url = readEnvVar("SUPABASE_URL")?.replace(/\/+$/, "");
+  const key = readEnvVar("SUPABASE_ANON_KEY", "SUPABASE_SERVICE_ROLE_KEY");
+  const projectRef = url ? (/([a-z0-9]{20})\.supabase\.co$/.exec(url)?.[1] ?? null) : null;
+  if (!url || !key) {
+    return { projectRef, table: "unknown", detail: "SUPABASE_URL ou SUPABASE_ANON_KEY absente." };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`${url}/rest/v1/preview_usage?select=user_id&limit=0`, {
+      headers: { apikey: key, Authorization: `Bearer ${key}` },
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    if (res.status === 404) {
+      return {
+        projectRef,
+        table: "absent",
+        detail: "Table preview_usage absente : l'aperçu échouera en 503 limiter_unavailable. Migration à appliquer.",
+      };
+    }
+    return {
+      projectRef,
+      table: "present",
+      detail: `Table preview_usage présente (HTTP ${res.status}, 0 ligne lue, aucun crédit consommé).`,
+    };
+  } catch (error) {
+    return { projectRef, table: "unknown", detail: `Lecture impossible : ${(error as Error).message}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default async function handler(request: ApiRequest, response: ApiResponse): Promise<void> {
   response.setHeader("Cache-Control", "no-store, max-age=0");
 
@@ -87,6 +148,7 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   // Voice Live and previews share both the key and the base URL: one variable
   // set means both work, which is why a single check answers both symptoms.
   const voiceReady = apiKey.present && baseUrl.endsWithV1;
+  const previewLimiter = await previewLimiterReport();
 
   response.status(200).json({
     // Where this answer comes from, so a stale deployment is recognisable.
@@ -111,9 +173,10 @@ export default async function handler(request: ApiRequest, response: ApiResponse
         ...(baseUrl.endsWithV1 ? [] : ["VEYVRO_AI_BASE_URL (doit finir par /v1)"]),
       ],
     },
-    // The preview limiter needs a table and a function in the database. This
-    // route cannot see them without a database call, so it does not pretend to;
-    // it only states what the voice routes themselves depend on.
+    // The two symptoms have two independent causes: a missing key stops the
+    // voice mode, a missing table stops the previews. Both are reported so one
+    // page answers both, instead of "retry later".
+    previewLimiter,
     note:
       voiceReady
         ? "Le fournisseur vocal est configuré sur ce déploiement."
