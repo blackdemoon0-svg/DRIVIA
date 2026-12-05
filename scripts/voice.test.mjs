@@ -2170,13 +2170,16 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
     "voice-heartbeat.ts",
     "voice-preview.ts",
     "voice-profiles.ts",
+    // Route de constat : elle ne fait que LIRE des présences de variables.
+    // Elle est listée ici pour que toute nouvelle route doive être déclarée.
+    "voice-readiness.ts",
     "voice-session.ts",
   ]);
   for (const file of apiFiles) {
     const source = readFileSync(new URL(`../api/${file}`, import.meta.url), "utf8");
     assert.match(source, /export default async function handler/, `${file} exporte un handler par défaut`);
   }
-  pass("périmètre : quatre routes vocales, chacune avec un handler par défaut");
+  pass("périmètre : cinq routes vocales, chacune avec un handler par défaut");
 
   // `_liveConfig.ts` n'est pas une route : le préfixe souligné le retire du routage Vercel.
   assert.ok(existsSync(new URL("../api/_liveConfig.ts", import.meta.url)));

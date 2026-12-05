@@ -35,6 +35,10 @@ import {
  */
 
 const INITIAL_CHECKS = [
+  // Premier voyant, car il explique à lui seul les deux erreurs observées :
+  // sans clé sur CE déploiement, ni le mode vocal ni l'aperçu ne peuvent
+  // fonctionner, quel que soit l'état du navigateur.
+  { id: 'config', label: 'Fournisseur vocal configuré sur ce déploiement', status: STATUS.idle, detail: null },
   { id: 'auth', label: 'Session authentifiée', status: STATUS.idle, detail: null },
   { id: 'support', label: 'Navigateur compatible (audio temps réel)', status: STATUS.idle, detail: null },
   { id: 'connect', label: 'Connexion à la session GPT-Live', status: STATUS.idle, detail: null },
@@ -98,6 +102,39 @@ export default function AudioDiagnostic({ onBack }) {
   const setCheck = useCallback((id, status, detail = null) => {
     setChecks((current) => current.map((c) => (c.id === id ? { ...c, status, detail } : c)))
   }, [])
+
+  // Constat de configuration : un GET, sans authentification, sans appel au
+  // fournisseur, donc sans coût. Il n'attend aucun clic et ne révèle aucun
+  // secret : la route ne renvoie que des présences et des longueurs.
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const res = await fetch('/api/voice-readiness', { cache: 'no-store' })
+        const data = await res.json().catch(() => null)
+        if (!alive) return
+        if (!data?.voice) {
+          setCheck('config', STATUS.fail, `Réponse inattendue (HTTP ${res.status}).`)
+          return
+        }
+        const { apiKey, baseUrl, missing } = data.voice
+        if (data.voice.ready) {
+          setCheck(
+            'config',
+            STATUS.pass,
+            `${apiKey.name} présente (${apiKey.length} caractères) · ${baseUrl.value}`,
+          )
+        } else {
+          setCheck('config', STATUS.fail, `Manque : ${missing.join(', ')} — à ajouter dans Vercel puis redéployer.`)
+        }
+      } catch (err) {
+        if (alive) setCheck('config', STATUS.fail, `Route injoignable : ${err?.message ?? 'inconnu'}`)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [setCheck])
 
   const reset = useCallback(() => {
     setChecks(INITIAL_CHECKS)
