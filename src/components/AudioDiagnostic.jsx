@@ -34,6 +34,20 @@ import {
  * déjà obtenu.
  */
 
+/**
+ * Les étapes du parcours d'aperçu, dans l'ordre où elles doivent s'enchaîner.
+ * S'arrêter à l'une d'elles désigne précisément la panne : c'est tout l'intérêt
+ * du diagnostic — un mot, pas un journal.
+ */
+const STAGE_LABELS = {
+  idle: 'rien n’a encore été tenté',
+  offer_sent: 'offre envoyée au serveur',
+  answer_applied: 'réponse du fournisseur appliquée (connexion pas encore établie)',
+  connected: 'connexion WebRTC établie',
+  ontrack: 'piste audio reçue',
+  playing: 'lecture démarrée',
+}
+
 const INITIAL_CHECKS = [
   // Premier voyant, car il explique à lui seul les deux erreurs observées :
   // sans clé sur CE déploiement, ni le mode vocal ni l'aperçu ne peuvent
@@ -76,7 +90,7 @@ function statusLabel(status) {
 export default function AudioDiagnostic({ onBack }) {
   const { user, session, status: authStatus } = useAuth()
   const accessToken = session?.access_token ?? null
-  const { play, stop, hasRecording } = useVoicePreview({ accessToken })
+  const { play, stop, hasRecording, lastStage } = useVoicePreview({ accessToken })
 
   const [checks, setChecks] = useState(INITIAL_CHECKS)
   const [limiter, setLimiter] = useState({ status: STATUS.idle, detail: null })
@@ -86,6 +100,20 @@ export default function AudioDiagnostic({ onBack }) {
   const [busy, setBusy] = useState(null)
   const [report, setReport] = useState('')
   const [copied, setCopied] = useState(null)
+
+  // Dernière étape RÉUSSIE du parcours d'aperçu, telle que le hook la rapporte.
+  //
+  // C'est la donnée qui manquait pour diagnostiquer un aperçu muet : savoir que
+  // l'on s'est arrêté à `answer_applied` (la connexion n'a jamais abouti) est
+  // très différent de s'arrêter à `playing` (le son joue, mais on ne l'entend
+  // pas — casque, sortie audio, volume). Le hook n'expose qu'une étiquette
+  // fermée : ni SDP, ni clé, ni identifiant n'y transite.
+  const [reachedStage, setReachedStage] = useState('idle')
+  useEffect(() => {
+    if (!busy) return undefined
+    const timer = setInterval(() => setReachedStage(lastStage?.() ?? 'idle'), 250)
+    return () => clearInterval(timer)
+  }, [busy, lastStage])
 
   const networkRef = useRef(null)
   const startedAtRef = useRef(Date.now())
@@ -516,6 +544,11 @@ export default function AudioDiagnostic({ onBack }) {
       <section className={`diag-verdict diag-verdict-${finalVerdict.tone}`} aria-live="polite">
         <span className="diag-verdict-label">Résultat</span>
         <strong className="diag-verdict-value">{finalVerdict.label}</strong>
+        {reachedStage !== 'idle' ? (
+          <span className="diag-verdict-label">
+            Dernière étape réussie : <strong>{STAGE_LABELS[reachedStage] ?? reachedStage}</strong>
+          </span>
+        ) : null}
       </section>
 
       <div className="diag-actions">

@@ -95,6 +95,25 @@ function recorderMimeType() {
   return ''
 }
 
+/**
+ * Message affichable pour un refus de lecture.
+ *
+ * Le cas dominant est l'autoplay : le navigateur refuse de démarrer un son sans
+ * geste utilisateur récent. Le dire explicitement est la seule façon pour
+ * l'utilisateur de savoir qu'il doit recliquer — un silence sans message est
+ * indiscernable d'une panne.
+ */
+function playbackErrorMessage(error) {
+  const name = error?.name ?? ''
+  if (name === 'NotAllowedError') {
+    return "Le navigateur a bloqué la lecture automatique. Cliquez sur ▶ à nouveau. / The browser blocked audio playback. Click ▶ again."
+  }
+  if (name === 'NotSupportedError') {
+    return "Le format audio de cet aperçu n'est pas pris en charge par ce navigateur."
+  }
+  return "Le son de l'aperçu n'a pas pu démarrer. Réessayez."
+}
+
 export function useVoicePreview({ accessToken } = {}) {
   const [playingId, setPlayingId] = useState(null)
   const [loadingId, setLoadingId] = useState(null)
@@ -108,6 +127,14 @@ export function useVoicePreview({ accessToken } = {}) {
   // Cache des échantillons déjà obtenus : voiceId → URL de blob. Rejouer ne
   // rouvre AUCUNE session, donc ne coûte rien.
   const recordingsRef = useRef(new Map())
+  // Dernière étape réussie du parcours d'aperçu. Rend le diagnostic possible
+  // sans journaliser ni le SDP, ni une clé : un seul mot, jamais une valeur.
+  const lastStageRef = useRef('idle')
+  // Annule le garde-fou de silence depuis `attemptPlay` (portée différente).
+  const cancelSilenceRef = useRef(null)
+  // Vrai tant qu'une ouverture d'aperçu est en vol : empêche deux sessions
+  // facturées pour un seul geste de l'utilisateur.
+  const inFlightRef = useRef(false)
   // Élément qui joue un rejeu (distinct du flux temps réel).
   const replayRef = useRef(null)
   const timersRef = useRef([])
@@ -227,13 +254,28 @@ export function useVoicePreview({ accessToken } = {}) {
         stop()
         return { ok: true }
       }
-      // Une autre voix joue : on la coupe avant d'en ouvrir une nouvelle.
-      stop()
+
+      // 2bis. Une ouverture est DÉJÀ en cours sur une autre voix.
+      //
+      // Sans cette garde, un double-clic ou un changement de voix pendant le
+      // chargement ouvrait deux sessions GPT-Live : les deux étaient facturées,
+      // et la seconde écrasait `sessionRef`, rendant la première impossible à
+      // fermer. Mesuré : deux POST pour un seul clic utilisateur — c'est ce que
+      // montraient les journaux du serveur.
+      // La garde est ARMÉE APRÈS les contrôles qui retournent tôt : armée trop
+      // tôt, un simple refus de support bloquerait définitivement tous les
+      // aperçus, le `finally` ne couvrant pas les sorties qui le précèdent.
+      if (inFlightRef.current) {
+        return { ok: false, busy: true }
+      }
 
       if (!webrtcSupported()) {
         setError("Ce navigateur ne peut pas lire d'aperçu vocal.")
         return { ok: false }
       }
+
+      // Une autre voix joue : on la coupe avant d'en ouvrir une nouvelle.
+      stop()
 
       setError(null)
       setErrorCode(null)
@@ -250,6 +292,41 @@ export function useVoicePreview({ accessToken } = {}) {
       }
       sessionRef.current = session
 
+      /**
+       * Tente la lecture, et SIGNALE l'échec au lieu de l'avaler.
+       *
+       * Avant : `element.play?.().catch(() => {})`. Un refus d'autoplay — le cas
+       * le plus courant — ne produisait donc ni son ni message : l'interface
+       * restait sur un chargement perpétuel, puis s'arrêtait en silence. C'est
+       * exactement ce qui rendait ce défaut invisible au diagnostic.
+       */
+      const attemptPlay = (element) => {
+        let result
+        try {
+          result = element.play?.()
+        } catch (error) {
+          abandon(playbackErrorMessage(error), 'playback_blocked')
+          return
+        }
+        if (result && typeof result.catch === 'function') {
+          result.then(
+            () => {
+              lastStageRef.current = 'playing'
+              // Le son démarre réellement : l'état « en écoute » doit le dire,
+              // et le chargement doit cesser.
+              if (mountedRef.current) {
+                setLoadingId(null)
+                setPlayingId(voiceId)
+              }
+              cancelSilenceRef.current?.()
+            },
+            (error) => {
+              abandon(playbackErrorMessage(error), 'playback_blocked')
+            },
+          )
+        }
+      }
+
       /** Ferme la session et rend la main, sans jamais laisser de ressource. */
       const abandon = (message, code = null) => {
         if (session.settled) return
@@ -263,6 +340,11 @@ export function useVoicePreview({ accessToken } = {}) {
         }
       }
 
+      // Armée ici, et non plus tôt : entre ce point et le `try`, il n'y a que
+      // des définitions de références et de fonctions, qui ne peuvent pas lever.
+      // Tout ce qui suit est couvert par le `finally` qui la relâche.
+      inFlightRef.current = true
+
       try {
         const pc = new RTCPeerConnection()
         session.pc = pc
@@ -270,6 +352,27 @@ export function useVoicePreview({ accessToken } = {}) {
         const element = new Audio()
         element.autoplay = true
         session.element = element
+
+        // ── DÉVERROUILLAGE AUDIO, DANS LE GESTE ──────────────────────────────
+        //
+        // C'est ici que se jouait la cause du silence. `play()` n'est appelé
+        // qu'à `ontrack`, c'est-à-dire APRÈS : création de l'offre, collecte ICE
+        // (jusqu'à 5 s), aller-retour serveur, puis `setRemoteDescription`. Or
+        // un navigateur n'accorde l'activation utilisateur que quelques secondes
+        // après le clic : au moment de l'appel, la fenêtre est souvent fermée et
+        // `play()` est rejeté avec `NotAllowedError`.
+        //
+        // Cette promesse est rejetée (le média n'a pas encore de piste), mais
+        // l'APPEL lui-même est ce qui compte : il a lieu pendant le geste, sur
+        // CET élément, et marque l'élément comme autorisé à jouer ensuite.
+        // Mesuré : sans cet appel, `play()` échouait silencieusement et l'aperçu
+        // restait muet en affichant un chargement perpétuel.
+        try {
+          const unlock = element.play?.()
+          if (unlock && typeof unlock.catch === 'function') unlock.catch(() => {})
+        } catch {
+          /* le déverrouillage ne doit jamais faire échouer l'aperçu */
+        }
 
         /**
          * Fin normale : on a de quoi juger.
@@ -340,11 +443,13 @@ export function useVoicePreview({ accessToken } = {}) {
           const [stream] = event.streams ?? []
           if (!stream) return
 
+          // La piste est arrivée : on le consigne. C'est l'étape qui prouve que
+          // le WebRTC a bien abouti, et celle qui manquait au diagnostic.
+          lastStageRef.current = 'ontrack'
+
           // Le son temps réel : c'est lui qui rend l'aperçu audible tout de suite.
           element.srcObject = stream
-          element.play?.().catch(() => {
-            /* lecture refusée tant que l'utilisateur n'a pas interagi */
-          })
+          attemptPlay(element)
 
           // L'enregistrement n'est qu'un bonus (rejeu gratuit). Son échec ne
           // doit pas priver l'utilisateur de l'écoute en direct.
@@ -362,11 +467,6 @@ export function useVoicePreview({ accessToken } = {}) {
           }
         }
 
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-            finalize()
-          }
-        }
 
         pc.addTransceiver('audio', { direction: 'recvonly' })
 
@@ -398,6 +498,8 @@ export function useVoicePreview({ accessToken } = {}) {
           )
         }
 
+        // L'offre part maintenant : c'est la première étape qui dépend du réseau.
+        lastStageRef.current = 'offer_sent'
         const answer = await fetchVoicePreviewSdp(session.voiceId, localSdp, {
           accessToken,
           trace,
@@ -409,22 +511,72 @@ export function useVoicePreview({ accessToken } = {}) {
           return { ok: false }
         }
 
+        lastStageRef.current = 'answer_applied'
         await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
 
         // Le serveur a ouvert une session facturée : on la referme au plus vite.
         const captureTimer = setTimeout(() => finalize(), MAX_SAMPLE_MS)
         timersRef.current.push({ id: 'capture', handle: captureTimer })
 
-        const silenceTimer = setTimeout(
-          () => abandon("Cette voix n'a envoyé aucun son. Réessayez."),
-          SILENCE_TIMEOUT_MS,
-        )
+        // ── Garde-fou de silence ─────────────────────────────────────────────
+        // Il n'était levé QUE si l'état était déjà `connected` à cet instant
+        // précis. Or `connectionState` devient `connected` APRÈS — donc le
+        // minuteur n'était jamais annulé : à +8 s, une session qui jouait
+        // parfaitement était fermée et remplacée par « Cette voix n'a envoyé
+        // aucun son ». L'utilisateur voyait un échec alors que le son passait.
+        //
+        // Désormais il est annulé dès qu'une piste arrive (`ontrack`) OU dès que
+        // la connexion s'établit — les deux signaux qui prouvent que le média
+        // circule. Le minuteur reste armé pour le cas où rien n'arrive.
+        let silenceTimer = null
+        const cancelSilenceGuard = () => {
+          if (silenceTimer) {
+            clearTimeout(silenceTimer)
+            silenceTimer = null
+          }
+        }
+        cancelSilenceRef.current = cancelSilenceGuard
+        silenceTimer = setTimeout(() => {
+          silenceTimer = null
+          abandon(
+            "Cette voix n'a envoyé aucun son. Réessayez. / This voice sent no audio.",
+            'no_audio',
+          )
+        }, SILENCE_TIMEOUT_MS)
         timersRef.current.push({ id: 'silence', handle: silenceTimer })
 
-        // Un `ontrack` peut précéder `setRemoteDescription` : on vérifie donc
-        // aussi l'état déjà atteint, sinon on attendrait un événement déjà passé.
-        if (pc.connectionState === 'connected' || pc.getReceivers?.().some?.((r) => r.track)) {
-          clearTimeout(silenceTimer)
+        // Signal 1 : la connexion WebRTC est établie.
+        pc.onconnectionstatechange = () => {
+          if (
+            pc.connectionState === 'connected' ||
+            pc.connectionState === 'completed'
+          ) {
+            lastStageRef.current = 'connected'
+            cancelSilenceGuard()
+            return
+          }
+          if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+            abandon(
+              "La connexion audio avec la voix a échoué. Réessayez. / The audio connection failed.",
+              'connection_failed',
+            )
+          }
+        }
+
+        // Signal 2 : une piste est déjà là (ontrack a pu précéder).
+        if (pc.getReceivers?.().some?.((r) => r.track)) {
+          cancelSilenceGuard()
+          lastStageRef.current = 'ontrack'
+        }
+
+        // Signal 3 : la connexion est DÉJÀ établie au moment où l'on s'inscrit.
+        // `connectionState` peut passer à `connected` pendant
+        // `setRemoteDescription`, avant que ce gestionnaire n'existe : sans cette
+        // vérification, l'étape restait bloquée sur `answer_applied` et le
+        // garde-fou n'était pas annulé.
+        if (pc.connectionState === 'connected' || pc.connectionState === 'completed') {
+          lastStageRef.current = 'connected'
+          cancelSilenceGuard()
         }
 
         return { ok: true }
@@ -448,6 +600,10 @@ export function useVoicePreview({ accessToken } = {}) {
             : "L'aperçu vocal n'a pas pu être joué."
         abandon(cause, err?.code ?? null)
         return { ok: false, error: cause, code: err?.code ?? null }
+      } finally {
+        // La garde doit être relâchée quoi qu'il arrive — sinon un seul échec
+        // bloquerait définitivement tous les aperçus de la session.
+        inFlightRef.current = false
       }
     },
     [accessToken, closeSession, loadingId, playingId, replay, stop, stopReplay],
@@ -458,7 +614,13 @@ export function useVoicePreview({ accessToken } = {}) {
 
   const supported = webrtcSupported()
 
-  return { play, stop, playingId, loadingId, error, errorCode, supported, hasRecording }
+  // Diagnostic : la DERNIÈRE étape réussie du parcours d'aperçu.
+  // Volontairement une liste fermée de mots (`offer_sent`, `answer_applied`,
+  // `connected`, `ontrack`, `playing`). Aucune clé, aucun SDP, aucune donnée
+  // personnelle ne peut y transiter : c'est une étiquette, pas un journal.
+  const lastStage = () => lastStageRef.current
+
+  return { play, stop, playingId, loadingId, error, errorCode, supported, hasRecording, lastStage }
 }
 
 export default useVoicePreview
