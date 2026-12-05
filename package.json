@@ -28,6 +28,7 @@
     "test:ai": "npm run test:ai-routing && npm run test:ai-provider && npm run test:ai-pipeline",
     "test:voice": "tsx scripts/voice.test.mjs",
     "test:voice-sql": "tsx scripts/sql/voice-usage.sql.test.mjs",
+    "test:preview-sql": "tsx scripts/sql/preview-usage.sql.test.mjs",
     "ai:models": "tsx scripts/ai-model-check.mjs",
     "test:plan-change": "tsx scripts/paddle-plan-change.test.mjs",
     "test:activation": "tsx scripts/paddle-activation.test.mjs"

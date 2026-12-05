@@ -28,18 +28,37 @@
  *   1. `authorizeRequest` — the same decision function `/api/chat` and
  *      `/api/voice-session` use. No token, invalid token, or unverifiable
  *      identity → 401/503, before any provider call.
- *   2. `consumePreviewCredit` — a per-account token bucket, consumed in the same
- *      call that decides, so two concurrent requests cannot both pass.
- *      Exhausted → 429 with `Retry-After`.
+ *   2. `consumePreviewCredit` — a per-account token bucket in memory. It stops a
+ *      tight loop without a network round trip, but it is PER INSTANCE: on a
+ *      serverless platform the real ceiling would be `limit × instances`.
+ *   3. `claimPreview` — the authoritative counter, a row in Postgres shared by
+ *      every instance. It is what actually enforces 40 new previews per account
+ *      per day. Exhausted → 429 with an exact `Retry-After`.
+ *
+ *      The store is consulted BEFORE the provider and FAIL-CLOSED: if it cannot
+ *      be reached the route answers 503 and no GPT-Live session is opened. An
+ *      unreadable counter must not become an unlimited budget.
  *
  * A Découverte account IS allowed to listen: choosing a voice is precisely what
  * a user without Voice Live minutes needs to do. What it does NOT get is Voice
  * Live minutes — this route never touches `voice_usage_daily`, never calls
- * `voice_reserve`, and grants nothing. It spends only the preview credits above.
+ * `voice_reserve`, and grants nothing. It spends only the preview credits above,
+ * which live in their own table (`preview_usage`) and are unrelated to quotas
+ * or subscriptions.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  A FAILED PROVIDER CALL STILL CONSUMED A CREDIT
+ * ─────────────────────────────────────────────────────────────────────────────
+ * The credit is taken before the call, on purpose. The alternative — refund on
+ * failure — would let a client replay a request that fails late (a 502, a
+ * timeout) and never pay, which is exactly the abuse the counter exists to stop.
+ * A transient outage therefore costs the user one credit out of forty; that is a
+ * bounded, honest trade, and it errs toward protecting the invoice.
  */
 
 import { authorizeRequest, IdentityUnavailableError, readAccessEnv } from "../server/access.js";
 import { consumePreviewCredit } from "../server/previewLimit.js";
+import { claimPreview, retryAfterSeconds } from "../server/previewStore.js";
 import { DEFAULT_VOICE_ID, resolveVoice } from "../server/ai/voiceCatalog.js";
 import { buildPreviewSessionConfig } from "./_previewConfig.js";
 
@@ -141,7 +160,21 @@ export default async function handler(request: PreviewRequest, response: Preview
     return response.status(access.status).json({ error: access.error, code: access.code });
   }
 
-  // ── 2. Per-account budget, consumed atomically with the decision ─────────
+  // ── 1b. Configuration the counter itself depends on ──────────────────────
+  // Read once and reused. `authorizeRequest` already proved this exists (it
+  // answers 503 `not_configured` otherwise), so reaching here with null would
+  // mean the environment changed mid-request: refuse rather than guess.
+  const accessEnv = readAccessEnv();
+  if (!accessEnv) {
+    return response.status(503).json({
+      code: "not_configured",
+      error: "VEYVRO's voice store is not configured on the server.",
+    });
+  }
+
+  // ── 2a. First curtain: in-memory bucket, no network round trip ───────────
+  // It exists to absorb bursts inside ONE instance. It is not the authority;
+  // the row read below is. Both must pass.
   const credit = consumePreviewCredit(access.userId);
   if (!credit.ok) {
     response.setHeader?.("Retry-After", String(credit.retryAfterSeconds));
@@ -154,6 +187,32 @@ export default async function handler(request: PreviewRequest, response: Preview
     });
   }
 
+  // ── 2b. Authority: the shared counter, fail-closed ───────────────────────
+  // Consulted BEFORE the provider call: no credit, no session. If Supabase is
+  // unreachable the route refuses rather than granting a preview it cannot
+  // account for. `access.userId` is the VERIFIED id — never a value from the
+  // request body, so a client cannot spend another account's budget.
+  const store = await claimPreview(accessEnv, access.userId);
+  if (!store.ok) {
+    if (store.reason === "store_unavailable") {
+      return response.status(503).json({
+        code: "limiter_unavailable",
+        error:
+          "Impossible de vérifier votre solde d'aperçus pour le moment. / The preview budget cannot be checked right now. Please retry shortly.",
+      });
+    }
+    const retryAfter = retryAfterSeconds(store.resetAt);
+    response.setHeader?.("Retry-After", String(retryAfter));
+    return response.status(429).json({
+      code: "preview_daily_limit",
+      error:
+        "Vous avez utilisé vos 40 aperçus du jour. Ils se réinitialisent à minuit UTC. / You have used today's 40 previews. They reset at midnight UTC.",
+      limit: store.limit,
+      used: store.used,
+      retryAfterSeconds: retryAfter,
+    });
+  }
+
   // ── 3. Configuration ─────────────────────────────────────────────────────
   // `authorizeRequest` already proved the account service is configured; the
   // provider key is a separate requirement and must fail before the call.
@@ -162,15 +221,6 @@ export default async function handler(request: PreviewRequest, response: Preview
     return response.status(503).json({
       code: "missing_api_key",
       error: "VEYVRO's AI provider is not configured. Set VEYVRO_AI_API_KEY on the server.",
-    });
-  }
-  // The store is not used by a preview, but an environment without it would mean
-  // this deployment cannot run voice at all: better to say so than to open a
-  // session the rest of the feature cannot follow up.
-  if (!readAccessEnv()) {
-    return response.status(503).json({
-      code: "not_configured",
-      error: "VEYVRO's voice store is not configured on the server.",
     });
   }
 
@@ -253,7 +303,8 @@ export default async function handler(request: PreviewRequest, response: Preview
       // session itself, so this is the contract, and the client's own timer is
       // what honours it.
       maxSampleSeconds: 6,
-      previewsLeft: credit.remaining,
+      // The authoritative balance, not the in-memory guess.
+      previewsLeft: store.remaining,
     });
   } catch (error) {
     const aborted = controller.signal.aborted;

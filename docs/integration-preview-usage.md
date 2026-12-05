@@ -1,13 +1,21 @@
 # Limitation des aperçus vocaux — SQL et plan d'intégration
 
-**Statut : proposition soumise à validation. Rien n'est appliqué.**
+**Statut : VALIDÉ ET INTÉGRÉ dans la PR #16. Non appliqué sur Supabase.**
 
-- Aucune migration créée dans `supabase/migrations/`
-- Aucune requête d'écriture envoyée à Supabase
-- Aucun déploiement, aucun quota Voice Live touché, PR #16 non fusionnée
+- Migration versionnée : `supabase/migrations/20261205140000_preview_usage.sql`
+- Aucune requête d'écriture envoyée à Supabase, aucune donnée distante modifiée
+- Aucun déploiement, aucun quota Voice Live touché, PR #16 **non fusionnée**
 
-Le SQL complet est dans `docs/migration-preview-usage.sql` (189 lignes). Ce
-document explique chaque objet et chaque décision.
+Trois décisions du propriétaire appliquées à la lettre :
+
+| Décision | Mise en œuvre |
+|---|---|
+| Migration autorisée et intégrée | fichier versionné, horodatage postérieur à toutes les migrations existantes |
+| Fail-closed obligatoire, HTTP 503 | `limiter_unavailable` → 503, **avant** tout appel OpenAI (testé) |
+| 40 nouveaux aperçus / compte / jour | `PREVIEW_DAILY_LIMIT = 40`, fenêtre mémoire alignée sur 24 h |
+
+Le SQL est dans la migration. Ce document explique chaque objet et chaque
+décision d'intégration.
 
 ---
 
@@ -394,3 +402,64 @@ existante, aucune modification de `voice_usage_daily`, `voice_sessions`,
 
 Après accord : créer `supabase/migrations/<timestamp>_preview_usage.sql`,
 intégrer le code (§7), faire évoluer les tests, puis rejouer toute la suite.
+
+---
+
+## 10. État livré : résultats mesurés
+
+Tout ce qui suit a été exécuté, pas seulement écrit.
+
+| Suite | Avant | Après |
+|---|---|---|
+| `test:voice` | 134 | **156** |
+| `test:voice-sql` | 34 | 34 |
+| `test:preview-sql` | — | **14** (nouveau) |
+| `test:access` / `quotas` / `avatar` / `chat-access` / `ai` | 21 / 16 / 10 / 20 / 16 | inchangés |
+| `typecheck` | 0 | **0** |
+| `build` | vert | **vert** |
+
+### Les tests savent échouer — mutations vérifiées
+
+Un test qui passe ne prouve rien s'il ne peut pas échouer. Cinq mutations ont
+été injectées dans le code livré, puis retirées :
+
+| Mutation | Test qui l'attrape |
+|---|---|
+| Panne réseau → accorde un crédit (fail-open) | « une base injoignable refuse l'aperçu » |
+| Plafond confondu avec une panne | « le plafond atteint est distingué d'une panne » |
+| `p_user_id` remplacé par une constante | « p_user_id vient du compte vérifié » |
+| La route saute le compteur partagé | « la route interroge le compteur partagé » |
+| Fail-open dans la route elle-même | « base injoignable → 503 » (reçue 429) |
+
+### Ce qui est vérifié de bout en bout dans la route
+
+Le handler réel est appelé, avec un faux Supabase et un faux OpenAI :
+
+- crédit accordé → **200**, fournisseur appelé **une fois**, `previewsLeft` = 39 (valeur de la base)
+- plafond atteint → **429** `preview_daily_limit`, **0 appel OpenAI**
+- Supabase injoignable → **503** `limiter_unavailable`, **0 appel OpenAI**
+- `user_id` et `limit` envoyés dans le corps de la requête → **ignorés**
+- erreur OpenAI après réservation → **502**, crédit **non remboursé**
+
+### Application de la migration (par le propriétaire, hors de cette PR)
+
+`supabase/migrations/20261205140000_preview_usage.sql` est **versionnée mais non
+appliquée**. Aucune donnée distante n'a été touchée.
+
+Ordre recommandé :
+
+1. **Sauvegarde** : le tableau de bord Supabase fait un point de restauration
+   avant toute migration. Noter son horodatage.
+2. **Vérifier l'état** : `supabase migration list` → les trois migrations
+   existantes doivent être « applied », la nouvelle « pending ».
+3. **Appliquer** : `supabase db push --linked`. Le fichier est enveloppé dans un
+   `begin; … commit;` : en cas d'erreur, **rien n'est appliqué**.
+4. **Vérifier** : `select * from public.preview_usage;` → 0 ligne, et
+   `select proname from pg_proc where proname = 'preview_claim';` → 1 ligne.
+5. **Déployer le code** ensuite. Le code déployé *avant* la migration
+   répondrait 503 à chaque aperçu (fail-closed) : c'est sans danger, mais
+   inutile. **La migration d'abord, le déploiement ensuite.**
+
+**Retour arrière** : la migration est purement additive. En cas de problème :
+`drop function public.preview_claim(uuid, integer, timestamptz); drop table public.preview_usage;`
+puis redéployer le code précédent. Aucune donnée d'un autre objet n'est en jeu.

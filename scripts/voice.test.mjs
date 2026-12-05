@@ -55,8 +55,14 @@ import {
   PREVIEW_LIMIT_DEFAULT,
   PREVIEW_WINDOW_MS,
 } from "../server/previewLimit.ts";
+import {
+  claimPreview,
+  retryAfterSeconds,
+  PREVIEW_DAILY_LIMIT,
+} from "../server/previewStore.ts";
 import voiceHeartbeatHandler from "../api/voice-heartbeat.ts";
 import voiceProfilesHandler from "../api/voice-profiles.ts";
+import voicePreviewHandler from "../api/voice-preview.ts";
 import { PLAN_LIMITS, limitsFor } from "../src/lib/planLimits.ts";
 
 let checks = 0;
@@ -244,7 +250,7 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
     const refused = consumePreviewCredit(U, { nowMs: t0 });
     assert.equal(refused.ok, false, "au-delà de la limite, refus");
     assert.ok(refused.retryAfterSeconds > 0, "le refus indique un délai");
-    pass(`aperçus : limite serveur de ${PREVIEW_LIMIT_DEFAULT}/h appliquée, au-delà refusé`);
+    pass(`aperçus : limite serveur de ${PREVIEW_LIMIT_DEFAULT}/jour appliquée, au-delà refusé`);
 
     // Un refus ne consomme rien, et n'ouvre donc aucune session.
     const left = previewCreditsLeft(U, { nowMs: t0 });
@@ -263,10 +269,108 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
     assert.equal(
       consumePreviewCredit(U, { nowMs: t0 + PREVIEW_WINDOW_MS + 1 }).ok,
       true,
-      "la fenêtre se rouvre après une heure",
+      "la fenêtre se rouvre après 24 h (même fenêtre que le compteur partagé)",
     );
-    pass("aperçus : la fenêtre de limitation se rouvre après une heure");
+    pass("aperçus : la fenêtre de limitation se rouvre après 24 h");
     resetPreviewLimiter();
+
+    // La fenêtre mémoire et la fenêtre de la base doivent être LA MÊME valeur.
+    // Deux fenêtres pour un même budget = deux sources de vérité.
+    assert.equal(PREVIEW_WINDOW_MS, 24 * 60 * 60 * 1000, "la fenêtre mémoire est d'un jour");
+    assert.equal(PREVIEW_DAILY_LIMIT, PREVIEW_LIMIT_DEFAULT, "mémoire et base partagent la même limite");
+    pass("aperçus : la mémoire et la base partagent la même limite et la même fenêtre");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Aperçus : le compteur partagé (base) est l'AUTORITÉ, et il échoue fermé
+  // ---------------------------------------------------------------------------
+  {
+    const U = "cccccccc-3333-4333-8333-333333333333";
+    const ENV = { url: "https://example.supabase.co", anonKey: "anon", serviceRoleKey: "service-role-secret" };
+    const realFetch = globalThis.fetch;
+
+    // ── RPC accordée ────────────────────────────────────────────────────────
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [{ ok: true, used: 7, limit: 40, remaining: 33, reset_at: "2026-12-06T00:00:00+00:00" }],
+    });
+    let verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.ok, true, "la RPC accordée donne un crédit");
+    assert.equal(verdict.remaining, 33, "le solde renvoyé est celui de la base");
+    pass("aperçus/base : crédit accordé, solde lu depuis la RPC (pas depuis la mémoire)");
+
+    // ── La requête elle-même : identité du jeton, clé service role, limite ──
+    let seen = null;
+    globalThis.fetch = async (url, init) => {
+      seen = { url, init };
+      return { ok: true, status: 200, json: async () => [{ ok: true, used: 1, remaining: 39 }] };
+    };
+    await claimPreview(ENV, U);
+    assert.match(seen.url, /\/rest\/v1\/rpc\/preview_claim$/, "la route appelle bien la RPC");
+    assert.equal(seen.init.headers.apikey, ENV.serviceRoleKey, "la clé service role authentifie l'appel");
+    const body = JSON.parse(seen.init.body);
+    assert.equal(body.p_user_id, U, "p_user_id vient du compte vérifié passé par la route");
+    assert.equal(body.p_limit, PREVIEW_DAILY_LIMIT, "la limite est décidée par le serveur, jamais par le client");
+    pass("aperçus/base : RPC appelée avec le compte vérifié et une limite décidée côté serveur");
+
+    // ── RPC refusée : plafond atteint ───────────────────────────────────────
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [{ ok: false, kind: "preview_limit", used: 40, limit: 40, reset_at: "2026-12-06T00:00:00+00:00" }],
+    });
+    verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.ok, false);
+    assert.equal(verdict.reason, "preview_limit", "le plafond atteint est distingué d'une panne");
+    pass("aperçus/base : plafond journalier atteint → refus explicite (pas une panne)");
+
+    // ── FAIL-CLOSED : la base répond une erreur ─────────────────────────────
+    globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ message: "boom" }) });
+    verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.ok, false);
+    assert.equal(verdict.reason, "store_unavailable", "une erreur de la base refuse l'aperçu");
+    pass("aperçus/base : FAIL-CLOSED sur erreur de la base — aucun crédit accordé");
+
+    // ── FAIL-CLOSED : la base est injoignable ───────────────────────────────
+    globalThis.fetch = async () => { throw new Error("network down"); };
+    verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.reason, "store_unavailable", "une base injoignable refuse l'aperçu");
+    pass("aperçus/base : FAIL-CLOSED sur base injoignable — aucun crédit accordé");
+
+    // ── FAIL-CLOSED : réponse vide ou de forme inconnue ─────────────────────
+    for (const shape of [[], [{}], [{ ok: false }], null]) {
+      globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => shape });
+      verdict = await claimPreview(ENV, U);
+      assert.equal(verdict.reason, "store_unavailable", `forme inconnue ${JSON.stringify(shape)} → refus`);
+    }
+    pass("aperçus/base : une réponse de forme inconnue est traitée comme une panne, jamais comme un accord");
+
+    // ── Délai dépassé ───────────────────────────────────────────────────────
+    globalThis.fetch = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    verdict = await claimPreview(ENV, U, { timeoutMs: 20 });
+    assert.equal(verdict.reason, "store_unavailable", "un dépassement de délai refuse l'aperçu");
+    pass("aperçus/base : délai dépassé → FAIL-CLOSED");
+
+    globalThis.fetch = realFetch;
+
+    // ── La clé service role ne fuit jamais dans une erreur ──────────────────
+    const store = readFileSync(new URL("../server/previewStore.ts", import.meta.url), "utf8");
+    assert.ok(
+      !/detail:.*serviceRoleKey|detail:.*apikey/.test(store),
+      "aucune erreur ne cite la clé de service",
+    );
+    assert.match(store, /preview_claim/, "le nom de la RPC est explicite");
+    pass("aperçus/base : aucune erreur ne peut citer la clé service role");
+
+    // ── Retry-After calculé depuis reset_at, pas deviné ─────────────────────
+    const now = Date.parse("2026-12-05T23:00:00Z");
+    assert.equal(retryAfterSeconds("2026-12-06T00:00:00Z", now), 3600, "Retry-After exact depuis reset_at");
+    assert.ok(retryAfterSeconds("pas une date", now) > 0, "une date illisible retombe sur minuit UTC");
+    pass("aperçus/base : Retry-After exact depuis reset_at, avec repli sûr");
   }
 
   // ---------------------------------------------------------------------------
@@ -290,7 +394,237 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
     );
     assert.ok(!route.includes("providerSessionId"), "l'identifiant de session fournisseur n'est pas exposé");
     pass("aperçus : identité obligatoire, crédit serveur, 429 + Retry-After, aucune limite client");
+
+    // ── La base est l'autorité, et elle est consultée AVANT le fournisseur ──
+    assert.match(route, /claimPreview\(/, "la route interroge le compteur partagé");
+    assert.match(route, /consumePreviewCredit\(/, "le rideau mémoire est conservé");
+    const posMemory = route.indexOf("consumePreviewCredit(");
+    const posStore = route.indexOf("claimPreview(");
+    const posProvider = route.indexOf("/live/sessions");
+    assert.ok(posMemory < posStore, "le rideau mémoire passe avant la base");
+    assert.ok(posStore < posProvider, "la base est consultée AVANT tout appel facturé");
+    pass("aperçus : mémoire puis base puis fournisseur — ordre des verrous vérifié");
+
+    // ── FAIL-CLOSED : 503 quand le compteur est indisponible ────────────────
+    assert.match(route, /limiter_unavailable/, "un compteur indisponible a son propre code");
+    assert.match(
+      route,
+      /reason === "store_unavailable"[\s\S]{0,220}status\(503\)/,
+      "un compteur indisponible répond 503 avant l'appel fournisseur",
+    );
+    pass("aperçus : compteur indisponible → 503 fail-closed, jamais d'appel OpenAI");
+
+    // ── L'identité vient du jeton, jamais du corps ──────────────────────────
+    assert.match(
+      route,
+      /claimPreview\(accessEnv, access\.userId/,
+      "le compteur reçoit l'identifiant VÉRIFIÉ par authorizeRequest",
+    );
+    assert.ok(
+      !/claimPreview\([^)]*body\./.test(route),
+      "aucun identifiant lu depuis le corps de la requête",
+    );
+    pass("aperçus : identité exclusivement issue du jeton authentifié");
+
+    // ── La clé service role ne part jamais au navigateur ────────────────────
+    assert.ok(
+      !/json\(\{[^}]*serviceRoleKey/.test(route),
+      "aucune réponse ne sérialise la clé service role",
+    );
+    assert.ok(!/SUPABASE_SERVICE_ROLE_KEY/.test(route), "la route ne manipule pas la clé directement");
+    pass("aperçus : la clé service role reste dans server/previewStore.ts");
+
+    // ── Une erreur fournisseur ne rembourse pas le crédit ───────────────────
+    // Le crédit est pris AVANT l'appel : un 502/504 ne le rend pas. C'est ce qui
+    // empêche un client de rejouer indéfiniment une requête qui échoue tard.
+    assert.ok(
+      !/refundPreview|renderPreviewCredit|claimRelease/.test(route),
+      "aucun remboursement de crédit après un échec fournisseur",
+    );
+    assert.ok(
+      !/previewsLeft: credit\.remaining/.test(route),
+      "le solde annoncé est celui de la base, pas de la mémoire",
+    );
+    pass("aperçus : un échec fournisseur ne rembourse pas le crédit (plafond non contournable)");
+
+    // ── Aucun objet Voice Live touché par cette route ───────────────────────
+    // On teste le CODE EXÉCUTABLE, pas les commentaires : la route cite
+    // `voice_usage_daily` précisément pour dire qu'elle n'y touche pas.
+    const routeCode = route.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    assert.ok(
+      !/voice_usage_daily|voice_reserve|voice_settle|voice_refund/.test(routeCode),
+      "la route n'exécute aucun appel aux quotas vocaux",
+    );
+    assert.ok(!/subscription/i.test(routeCode), "la route ne touche aucun abonnement");
+    pass("aperçus : aucun quota Voice Live ni abonnement n'est touché (code exécutable vérifié)");
   }
+}
+
+// ---------------------------------------------------------------------------
+// 6bis. /api/voice-preview — l'ordre des verrous et le fail-closed, de bout en bout
+// ---------------------------------------------------------------------------
+{
+  const PREVIEW_USER = USER;
+  const OFFER = "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n";
+
+  // Fabriques locales : ce bloc vit avant les stubs de la section 6, il ne doit
+  // dépendre d'aucune définition déclarée plus bas (zone morte temporelle).
+  const previewProvider = () =>
+    new Response(
+      JSON.stringify({ session: { id: "live_sess_preview" }, transport: { type: "webrtc", sdp: "v=0\r\n" } }),
+      { status: 201, headers: { "Content-Type": "application/json" } },
+    );
+  const previewPlan = () => [
+    { user_id: PREVIEW_USER, plan: "pro", status: "active", current_period_ends_at: days(20) },
+  ];
+  const previewResponse = () => {
+    const out = { status: 0, body: null, headers: {} };
+    const response = {
+      status(code) { out.status = code; return response; },
+      json(body) { out.body = body; return response; },
+      setHeader(name, value) { out.headers[name] = value; },
+    };
+    return { res: response, out };
+  };
+
+  /**
+   * Stub dédié : la RPC `preview_claim` répond ce qu'on veut, OpenAI répond une
+   * session. On compte les appels FOURNISSEUR : c'est la seule preuve qui compte,
+   * puisqu'un aperçu coûte de l'argent précisément au moment de cet appel.
+   */
+  function installPreviewStub({ claim, supabaseDown = false }) {
+    const calls = { claim: 0, live: 0, claimBody: null, claimInit: null };
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      if (url.includes("/rest/v1/rpc/preview_claim")) {
+        calls.claim += 1;
+        calls.claimBody = init.body ? JSON.parse(String(init.body)) : null;
+        calls.claimInit = init;
+        if (supabaseDown) throw new Error("supabase unreachable");
+        return new Response(JSON.stringify([claim]), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/auth/v1/user")) {
+        return new Response(
+          JSON.stringify({ id: PREVIEW_USER, email: "client@veyvro.test", email_confirmed_at: "2026-10-01T00:00:00.000Z" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/rest/v1/subscriptions")) {
+        return new Response(JSON.stringify(previewPlan()), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://api.openai.test")) {
+        calls.live += 1;
+        return previewProvider();
+      }
+      throw new Error(`unexpected outbound call: ${url}`);
+    };
+    return calls;
+  }
+
+  async function callPreview({ token = TOKEN, voice = "brise" } = {}) {
+    const { res, out } = previewResponse();
+    await voicePreviewHandler(
+      { method: "POST", headers: token ? { authorization: `Bearer ${token}` } : {}, body: { sdp: OFFER, voice } },
+      res,
+    );
+    return out;
+  }
+
+  applyEnv();
+  resetPreviewLimiter();
+
+  // ── Chemin heureux : la RPC accorde, le fournisseur est appelé UNE fois ──
+  {
+    const calls = installPreviewStub({ claim: { ok: true, used: 1, limit: 40, remaining: 39, reset_at: "2026-12-06T00:00:00+00:00" } });
+    const out = await callPreview();
+    assert.equal(out.status, 200, `aperçu accordé → 200 (reçu ${out.status})`);
+    assert.equal(calls.claim, 1, "la RPC est interrogée une fois");
+    assert.equal(calls.live, 1, "le fournisseur est appelé une fois");
+    assert.equal(out.body.previewsLeft, 39, "le solde annoncé vient de la base");
+    assert.equal(out.body.sampleVoice, "brise", "la voix réellement utilisée est annoncée");
+    pass("aperçu/route : crédit accordé → 200, fournisseur appelé une fois, solde issu de la base");
+  }
+
+  // ── Plafond journalier atteint : 429, et AUCUN appel fournisseur ────────
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: { ok: false, kind: "preview_limit", used: 40, limit: 40, reset_at: "2026-12-06T00:00:00+00:00" } });
+    const out = await callPreview();
+    assert.equal(out.status, 429, `plafond atteint → 429 (reçu ${out.status})`);
+    assert.equal(out.body.code, "preview_daily_limit");
+    assert.equal(calls.live, 0, "AUCUN appel fournisseur quand le plafond est atteint");
+    assert.ok(out.headers["Retry-After"], "un Retry-After est annoncé");
+    pass("aperçu/route : plafond atteint → 429, zéro appel OpenAI, Retry-After fourni");
+  }
+
+  // ── FAIL-CLOSED : Supabase injoignable → 503, AUCUN appel fournisseur ───
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: null, supabaseDown: true });
+    const out = await callPreview();
+    assert.equal(out.status, 503, `base injoignable → 503 (reçu ${out.status})`);
+    assert.equal(out.body.code, "limiter_unavailable");
+    assert.equal(calls.live, 0, "AUCUN appel OpenAI quand le compteur est indisponible");
+    pass("aperçu/route : Supabase injoignable → 503 fail-closed, zéro appel OpenAI");
+  }
+
+  // ── La RPC reçoit l'identité VÉRIFIÉE par le jeton ──────────────────────
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: { ok: true, used: 1, limit: 40, remaining: 39, reset_at: "" } });
+    await callPreview();
+    assert.equal(calls.claimBody.p_user_id, PREVIEW_USER, "p_user_id est l'identité du jeton");
+    assert.equal(calls.claimBody.p_limit, 40, "la limite de 40 est décidée par le serveur");
+    pass("aperçu/route : la RPC reçoit l'identité du jeton vérifié et la limite serveur de 40");
+  }
+
+  // ── Le corps de la requête ne peut pas choisir le compte ────────────────
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: { ok: true, used: 1, limit: 40, remaining: 39, reset_at: "" } });
+    const { res, out } = previewResponse();
+    await voicePreviewHandler(
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}` },
+        // Un client hostile tente de consommer le budget d'un AUTRE compte.
+        body: { sdp: OFFER, voice: "brise", user_id: "99999999-9999-4999-8999-999999999999", userId: "99999999-9999-4999-8999-999999999999", limit: 99999 },
+      },
+      res,
+    );
+    assert.equal(calls.claimBody.p_user_id, PREVIEW_USER, "un user_id dans le corps est ignoré");
+    assert.equal(calls.claimBody.p_limit, 40, "une limite dans le corps est ignorée");
+    pass("aperçu/route : user_id et limit envoyés par le client sont ignorés");
+  }
+
+  // ── Une erreur OpenAI ne rembourse pas le crédit : le plafond tient ─────
+  {
+    resetPreviewLimiter();
+    resetPreviewLimiter();
+    let claims = 0;
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      if (url.includes("/rest/v1/rpc/preview_claim")) {
+        claims += 1;
+        return new Response(JSON.stringify([{ ok: true, used: claims, limit: 40, remaining: 40 - claims, reset_at: "" }]), { status: 200 });
+      }
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: PREVIEW_USER, email: "c@v.test", email_confirmed_at: "2026-10-01T00:00:00.000Z" }), { status: 200 });
+      }
+      if (url.includes("/rest/v1/subscriptions")) return new Response(JSON.stringify(previewPlan()), { status: 200 });
+      // OpenAI échoue : la session ne s'ouvre pas.
+      if (url.startsWith("https://api.openai.test")) return new Response("nope", { status: 500 });
+      throw new Error(`unexpected: ${url}`);
+    };
+    const out = await callPreview();
+    assert.equal(out.status, 502, `erreur fournisseur → 502 (reçu ${out.status})`);
+    assert.equal(claims, 1, "le crédit AVANT l'appel a bien été consommé une fois");
+    pass("aperçu/route : une erreur OpenAI après réservation ne rembourse pas (plafond non contournable)");
+  }
+
+  restoreEnv();
 }
 
 // ---------------------------------------------------------------------------

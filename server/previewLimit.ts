@@ -26,11 +26,12 @@
  * platform several instances run concurrently and each keeps its own count, so
  * the *global* ceiling is `limit × number of warm instances`.
  *
- * That residual gap is stated here rather than hidden, and it is bounded by the
- * design: the worst case is a handful of extra previews per cold instance, each
- * one a six-second sample, not an unbounded loop. Closing it properly needs
- * shared state (a table or Redis), which this change deliberately does not add:
- * new tables mean a migration, and migrations are out of scope.
+ * That residual gap is NOT left to this module to close. It is closed by
+ * `previewStore.ts`, which claims a row in Postgres shared by every instance,
+ * and which the route consults right after this bucket. The bucket is kept as a
+ * FIRST CURTAIN: it absorbs a burst inside one instance without any network
+ * round trip, and the shared row remains the authority. Removing it would make
+ * every preview in a burst pay a Supabase round trip for no benefit.
  *
  * The limiter is applied AFTER authentication, so the bucket is keyed by a real
  * account id: an anonymous caller never gets this far.
@@ -38,10 +39,21 @@
 
 import { quotaKey } from "./access.js";
 
-/** Default ceiling per account: enough to audition the catalogue once. */
+/**
+ * Default ceiling per account: enough to audition the catalogue once (28 voices)
+ * plus a few re-listens that missed the client cache.
+ */
 export const PREVIEW_LIMIT_DEFAULT = 40;
-/** Window, in seconds. One hour: a user re-listening in the same session is unaffected. */
-export const PREVIEW_WINDOW_MS = 60 * 60 * 1000;
+/**
+ * Window, in milliseconds. ONE DAY, matching the authoritative counter: two
+ * different windows for the same budget would be two sources of truth, and the
+ * stricter one would silently win in ways nobody could explain.
+ *
+ * Re-listening to a cached sample never reaches this bucket, so a day-long
+ * window does not punish a legitimate user who explores in the morning and
+ * returns in the afternoon.
+ */
+export const PREVIEW_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** Accounts kept in memory before the least recently seen are dropped. */
 const MAX_TRACKED_ACCOUNTS = 10_000;
 /** An entry untouched for this long carries no information and is dropped. */
