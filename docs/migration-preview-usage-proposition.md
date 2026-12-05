@@ -182,6 +182,13 @@ commit;
 
 ### Le SQL proposé a été exécuté et vérifié (13 contrôles, hors Supabase)
 
+> ⚠️ **Correction (tour 3)** : ces 13 contrôles utilisaient PGlite, qui est
+> **mono-connexion** — la « concurrence » y était donc séquentielle. Ils restent
+> valables pour le comportement, pas pour l'atomicité. La preuve d'atomicité
+> réelle (40-100 connexions TCP sur PostgreSQL 19, avec témoin naïf qui
+> sur-attribue de 280 %) est dans `docs/integration-preview-usage.md` §3, sur le
+> SQL final de `docs/migration-preview-usage.sql`.
+
 Ce SQL n'est **pas** resté théorique. Il a été exécuté dans un PostgreSQL 17
 local (PGlite, en mémoire), **sans aucune connexion à Supabase** — aucune donnée
 distante n'a été touchée. Les 13 contrôles passent :
