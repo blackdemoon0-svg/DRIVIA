@@ -32,6 +32,7 @@
     "test:preview-cache": "tsx scripts/preview-cache.test.mjs",
     "test:diag-logic": "tsx scripts/diag/audio-diagnostics-logic.test.mjs",
     "test:diag-page": "tsx --import ./scripts/diag/register.mjs scripts/diag/audio-diagnostic-page.test.mjs",
+    "test:diag-errors": "tsx scripts/diag/error-surfacing.test.mjs",
     "ai:models": "tsx scripts/ai-model-check.mjs",
     "test:plan-change": "tsx scripts/paddle-plan-change.test.mjs",
     "test:activation": "tsx scripts/paddle-activation.test.mjs"

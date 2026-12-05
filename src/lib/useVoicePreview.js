@@ -67,6 +67,9 @@ export function useVoicePreview({ accessToken } = {}) {
   const [playingId, setPlayingId] = useState(null)
   const [loadingId, setLoadingId] = useState(null)
   const [error, setError] = useState(null)
+  // Code machine de la dernière erreur (missing_api_key, preview_daily_limit…),
+  // pour que l'interface et le diagnostic puissent nommer la cause exacte.
+  const [errorCode, setErrorCode] = useState(null)
 
   // Session en cours (WebRTC + enregistreur) — une seule à la fois.
   const sessionRef = useRef(null)
@@ -180,6 +183,7 @@ export function useVoicePreview({ accessToken } = {}) {
           return { ok: true }
         }
         setError(null)
+        setErrorCode(null)
         setLoadingId(null)
         setPlayingId(voiceId)
         replay(voiceId, cached)
@@ -200,6 +204,7 @@ export function useVoicePreview({ accessToken } = {}) {
       }
 
       setError(null)
+      setErrorCode(null)
       setLoadingId(voiceId)
 
       const session = {
@@ -214,7 +219,7 @@ export function useVoicePreview({ accessToken } = {}) {
       sessionRef.current = session
 
       /** Ferme la session et rend la main, sans jamais laisser de ressource. */
-      const abandon = (message) => {
+      const abandon = (message, code = null) => {
         if (session.settled) return
         session.settled = true
         closeSession()
@@ -222,6 +227,7 @@ export function useVoicePreview({ accessToken } = {}) {
           setLoadingId(null)
           setPlayingId(null)
           if (message) setError(message)
+          setErrorCode(code)
         }
       }
 
@@ -371,8 +377,25 @@ export function useVoicePreview({ accessToken } = {}) {
 
         return { ok: true }
       } catch (err) {
-        abandon(err?.name === 'AbortError' ? null : "L'aperçu vocal n'a pas pu être joué.")
-        return { ok: false }
+        // ── Une cause serveur ne doit JAMAIS être remplacée par un texte générique.
+        //
+        // Avant, tout échec affichait « L'aperçu vocal n'a pas pu être joué. »
+        // Un « clé du fournisseur absente » (503 missing_api_key), une limite
+        // atteinte (429) ou un compteur indisponible (503 limiter_unavailable)
+        // devenaient donc indiscernables d'une panne réseau : impossible de savoir
+        // quoi réparer. On transmet le message du serveur, qui est déjà rédigé pour
+        // l'utilisateur, et on ne garde le texte générique que si la cause est
+        // réellement inconnue.
+        if (err?.name === 'AbortError') {
+          abandon(null)
+          return { ok: false }
+        }
+        const cause =
+          typeof err?.message === 'string' && err.message.trim() && err.name === 'VoiceApiError'
+            ? err.message
+            : "L'aperçu vocal n'a pas pu être joué."
+        abandon(cause, err?.code ?? null)
+        return { ok: false, error: cause, code: err?.code ?? null }
       }
     },
     [accessToken, closeSession, loadingId, playingId, replay, stop, stopReplay],
@@ -383,7 +406,7 @@ export function useVoicePreview({ accessToken } = {}) {
 
   const supported = webrtcSupported()
 
-  return { play, stop, playingId, loadingId, error, supported, hasRecording }
+  return { play, stop, playingId, loadingId, error, errorCode, supported, hasRecording }
 }
 
 export default useVoicePreview

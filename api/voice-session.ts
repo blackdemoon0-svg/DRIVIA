@@ -391,6 +391,18 @@ export function classifyLiveError(
         "La conversation vocale n'est pas disponible pour ce compte (modèle ou voix non autorisé). / Voice conversation is not available for this account (model or voice not enabled).",
     };
   }
+  if (status === 404 || status === 405) {
+    // Un 404/405 ne vient pas du modèle : l'URL appelée n'existe pas. Le cas
+    // courant est `VEYVRO_AI_BASE_URL` sans `/v1`, qui produisait « service
+    // temporairement indisponible » — un message qui n'aide personne.
+    return {
+      ok: false,
+      status: 502,
+      code: "provider_misconfigured",
+      error:
+        "L'adresse du fournisseur vocal est incorrecte (elle doit finir par /v1). Vérifiez VEYVRO_AI_BASE_URL. / The voice provider URL is wrong (it must end with /v1). Check VEYVRO_AI_BASE_URL.",
+    };
+  }
   if (status === 400) {
     return {
       ok: false,

@@ -301,6 +301,21 @@ export function voiceErrorMessage(error) {
     return "La conversation vocale n'est pas disponible pour ce compte pour le moment."
   if (code === 'identity_unavailable') return 'Le service de compte est momentanément indisponible. Réessayez.'
   if (code === 'invalid_offer') return 'La connexion audio n’a pas pu être préparée. Réessayez.'
+  // Causes de configuration : elles doivent être nommées, pas noyées dans un
+  // « réessayez plus tard » que rien ne résoudra. Ce sont des défauts de
+  // déploiement, pas des aléas réseau.
+  if (code === 'missing_api_key')
+    return "Le fournisseur vocal n'est pas configuré sur le serveur (VEYVRO_AI_API_KEY absente)."
+  if (code === 'invalid_api_key')
+    return 'Le fournisseur a rejeté la clé du serveur (VEYVRO_AI_API_KEY).'
+  if (code === 'provider_misconfigured')
+    return "L'adresse du fournisseur vocal est incorrecte : elle doit finir par /v1 (VEYVRO_AI_BASE_URL)."
+  if (code === 'limiter_unavailable')
+    return "Impossible de vérifier votre solde d'aperçus pour le moment. Réessayez dans un instant."
+  if (code === 'preview_daily_limit')
+    return 'Vous avez utilisé vos 40 aperçus du jour. Ils reviennent à minuit UTC.'
+  if (code === 'insufficient_quota')
+    return 'Le compte du fournisseur est à court de crédit ou sans facturation active.'
   return error?.message || 'La conversation vocale est momentanément indisponible.'
 }
 

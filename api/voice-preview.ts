@@ -270,11 +270,22 @@ export default async function handler(request: PreviewRequest, response: Preview
     if (!upstream.ok) {
       // The provider's body may echo configuration; it is logged nowhere and
       // returned nowhere. The status alone is enough to act on.
+      //
+      // 404/405 mean the URL itself is wrong (typically `VEYVRO_AI_BASE_URL`
+      // without `/v1`). Reporting that as "the provider refused the session"
+      // sends the owner looking at the key when the fault is the base URL.
+      if (upstream.status === 404 || upstream.status === 405) {
+        return response.status(502).json({
+          code: "provider_misconfigured",
+          error:
+            "L'adresse du fournisseur vocal est incorrecte (elle doit finir par /v1). Vérifiez VEYVRO_AI_BASE_URL. / The voice provider URL is wrong (it must end with /v1). Check VEYVRO_AI_BASE_URL.",
+        });
+      }
       return response.status(502).json({
         code: "provider_rejected",
         error:
           upstream.status === 401 || upstream.status === 403
-            ? "The voice provider rejected the server's API key."
+            ? "The voice provider rejected the server's API key. Check VEYVRO_AI_API_KEY on the server."
             : "The voice provider refused the preview session.",
       });
     }
