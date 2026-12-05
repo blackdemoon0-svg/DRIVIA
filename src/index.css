@@ -1146,6 +1146,11 @@ html, body { max-width: 100%; overflow-x: clip; }
 .voice-preview.is-loading { color: var(--accent-2); border-color: rgba(168, 85, 247, 0.6); opacity: 1; }
 @keyframes voice-preview-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 .voice-preview.is-loading { animation: voice-preview-pulse 1s ease-in-out infinite; }
+/* Échantillon déjà en cache : la réécoute ne rouvre aucune session facturée. */
+.voice-preview-cached {
+  width: 5px; height: 5px; margin-left: -14px; margin-right: 9px;
+  border-radius: 50%; background: var(--accent-2); opacity: 0.75; flex: none;
+}
 .voice-picker-footer {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding-top: 12px; border-top: 1px solid var(--border);

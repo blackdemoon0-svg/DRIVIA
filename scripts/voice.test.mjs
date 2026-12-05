@@ -48,6 +48,13 @@ import { mergeVoiceHistory } from "../src/lib/useVoiceLive.js";
 import { createVoiceStoreStub } from "./voice-store.stub.mjs";
 import voiceSessionHandler from "../api/voice-session.ts";
 import voiceEndHandler from "../api/voice-end.ts";
+import {
+  consumePreviewCredit,
+  previewCreditsLeft,
+  resetPreviewLimiter,
+  PREVIEW_LIMIT_DEFAULT,
+  PREVIEW_WINDOW_MS,
+} from "../server/previewLimit.ts";
 import voiceHeartbeatHandler from "../api/voice-heartbeat.ts";
 import voiceProfilesHandler from "../api/voice-profiles.ts";
 import { PLAN_LIMITS, limitsFor } from "../src/lib/planLimits.ts";
@@ -208,12 +215,81 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
     assert.ok(existsSync(hookFile), "le hook d'aperçu doit exister");
     const hook = readFileSync(hookFile, "utf8");
     assert.match(hook, /MAX_SAMPLE_MS/, "la durée d'écoute est bornée");
-    assert.match(hook, /teardown\(\)/, "la session est refermée");
-    assert.match(hook, /revokeObjectURL/, "les blobs audio sont libérés");
+    assert.match(hook, /closeSession/, "la session est refermée");
+    assert.match(hook, /revokeObjectURL/, "les URLs de blob audio sont libérés");
     assert.match(hook, /SILENCE_TIMEOUT_MS/, "un silence anormal ne facture pas indéfiniment");
+    // Le rejeu est le cœur du dispositif : un échantillon déjà obtenu ne doit
+    // jamais rouvrir une session facturée.
+    assert.match(hook, /recordingsRef/, "un cache d'échantillons existe");
+    assert.match(hook, /onstop/, "le Blob n'est bâti qu'après onstop");
+    assert.match(hook, /RECORDER_STOP_TIMEOUT_MS/, "un onstop manquant ne bloque pas l'interface");
+    assert.match(hook, /element\.src = url/, "le blob est réellement assigné à un lecteur");
     assert.ok(!/api\.openai\.com/.test(hook), "le navigateur n'appelle jamais OpenAI directement");
     assert.ok(!/sk-/.test(hook), "aucune clé dans le client");
-    pass("aperçus : client borné, session refermée, blobs libérés, aucun secret");
+    pass("aperçus : client borné, cache de rejeu, onstop attendu, blobs libérés, aucun secret");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Aperçus : limitation serveur RÉELLE, pas une garde côté navigateur
+  // ---------------------------------------------------------------------------
+  {
+    const U = "aaaaaaaa-1111-4111-8111-111111111111";
+    const V = "bbbbbbbb-2222-4222-8222-222222222222";
+    const t0 = 1_700_000_000_000;
+
+    resetPreviewLimiter();
+    for (let i = 0; i < PREVIEW_LIMIT_DEFAULT; i += 1) {
+      assert.equal(consumePreviewCredit(U, { nowMs: t0 }).ok, true, `crédit ${i + 1}/${PREVIEW_LIMIT_DEFAULT}`);
+    }
+    const refused = consumePreviewCredit(U, { nowMs: t0 });
+    assert.equal(refused.ok, false, "au-delà de la limite, refus");
+    assert.ok(refused.retryAfterSeconds > 0, "le refus indique un délai");
+    pass(`aperçus : limite serveur de ${PREVIEW_LIMIT_DEFAULT}/h appliquée, au-delà refusé`);
+
+    // Un refus ne consomme rien, et n'ouvre donc aucune session.
+    const left = previewCreditsLeft(U, { nowMs: t0 });
+    consumePreviewCredit(U, { nowMs: t0 });
+    assert.equal(previewCreditsLeft(U, { nowMs: t0 }), left, "un refus ne consomme pas");
+    pass("aperçus : un refus ne consomme aucun crédit");
+
+    // Isolation entre comptes : épuiser A ne bloque pas B.
+    assert.equal(consumePreviewCredit(V, { nowMs: t0 }).ok, true, "compte B intact");
+    pass("aperçus : la limite est par compte, pas globale");
+
+    // La fenêtre se rouvre.
+    resetPreviewLimiter();
+    for (let i = 0; i < PREVIEW_LIMIT_DEFAULT; i += 1) consumePreviewCredit(U, { nowMs: t0 });
+    assert.equal(consumePreviewCredit(U, { nowMs: t0 }).ok, false);
+    assert.equal(
+      consumePreviewCredit(U, { nowMs: t0 + PREVIEW_WINDOW_MS + 1 }).ok,
+      true,
+      "la fenêtre se rouvre après une heure",
+    );
+    pass("aperçus : la fenêtre de limitation se rouvre après une heure");
+    resetPreviewLimiter();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Aperçus : la route exige une identité, et ne fuit rien
+  // ---------------------------------------------------------------------------
+  {
+    const route = readFileSync(new URL("../api/voice-preview.ts", import.meta.url), "utf8");
+    assert.match(route, /authorizeRequest\(/, "la route s'appuie sur le contrôle d'accès existant");
+    assert.match(route, /consumePreviewCredit\(/, "la route consomme un crédit serveur");
+    assert.match(route, /status\(429\)/, "le dépassement répond 429");
+    assert.match(route, /Retry-After/, "le dépassement annonce un délai");
+    // Aucune confiance dans une limite fournie par le client.
+    assert.ok(
+      !/body\.(maxSampleSeconds|limit|quota)/.test(route),
+      "la route ne lit aucune limite fournie par le client",
+    );
+    // Le jeton brut ne part jamais chez le fournisseur.
+    assert.ok(
+      !/Authorization:\s*`Bearer \$\{.*token/i.test(route),
+      "le jeton de l'utilisateur n'est jamais transmis au fournisseur",
+    );
+    assert.ok(!route.includes("providerSessionId"), "l'identifiant de session fournisseur n'est pas exposé");
+    pass("aperçus : identité obligatoire, crédit serveur, 429 + Retry-After, aucune limite client");
   }
 }
 

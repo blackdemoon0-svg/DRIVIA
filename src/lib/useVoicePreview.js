@@ -17,34 +17,48 @@ import { fetchVoicePreviewSdp } from './chatApi'
  * session immédiatement. Ce qu'on entend est ce qu'on aura.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- *  COÛT
+ *  LE CACHE EST LE CŒUR DU DISPOSITIF
  * ─────────────────────────────────────────────────────────────────────────────
- * Une seconde ou deux de session facturée par aperçu. La session est coupée dès
- * que l'échantillon est capturé — pas après un délai fixe.
+ * Chaque écoute coûte une session facturée. Un échantillon est donc enregistré
+ * UNE fois, gardé en mémoire, puis rejoué gratuitement autant de fois que
+ * l'utilisateur le souhaite — y compris après avoir appuyé sur « arrêter ».
+ *
+ * C'est ce que fait `recordingsRef` : une `Map` voiceId → URL de blob. Le
+ * lecteur d'un rejeu est un `<audio>` distinct du flux temps réel, et il n'ouvre
+ * AUCUNE session.
  */
 
-/** Assez pour une phrase courte ; au-delà, le modèle s'égare ou l'aperçu traîne. */
+/** Assez pour une phrase courte ; au-delà, on coupe et on garde ce qu'on a. */
 const MAX_SAMPLE_MS = 6_000
-/** Le temps de négocier la session et d'entendre le début de la réponse. */
+/** Le temps de négocier la session (`/api/voice-preview`). */
 const NEGOTIATION_TIMEOUT_MS = 20_000
-/** Silence toléré après l'offre avant d'abandonner : le modèle doit dire quelque chose. */
+/** Silence toléré après la réponse avant d'abandonner : le modèle doit parler. */
 const SILENCE_TIMEOUT_MS = 8_000
+/**
+ * Délai laissé au `MediaRecorder` pour livrer son dernier fragment après
+ * `stop()`. `ondataavailable` est asynchrone : construire le Blob avant son
+ * arrivée produit un fichier vide. On attend `onstop`, avec ce garde-fou.
+ */
+const RECORDER_STOP_TIMEOUT_MS = 1_500
 
-/** Le navigateur sait-il faire du WebRTC et enregistrer ? */
-function previewSupported() {
+/** Le navigateur sait-il faire du WebRTC ? (l'enregistrement est optionnel) */
+function webrtcSupported() {
   return (
     typeof window !== 'undefined' &&
     typeof window.RTCPeerConnection === 'function' &&
-    typeof window.MediaRecorder === 'function' &&
     typeof window.Audio === 'function'
   )
+}
+
+function recorderSupported() {
+  return typeof window !== 'undefined' && typeof window.MediaRecorder === 'function'
 }
 
 /** Conteneur accepté par le plus de navigateurs pour un blob joué aussitôt. */
 function recorderMimeType() {
   const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus']
   for (const type of candidates) {
-    if (typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(type)) return type
+    if (recorderSupported() && MediaRecorder.isTypeSupported?.(type)) return type
   }
   return ''
 }
@@ -54,216 +68,315 @@ export function useVoicePreview({ accessToken } = {}) {
   const [loadingId, setLoadingId] = useState(null)
   const [error, setError] = useState(null)
 
-  const pcRef = useRef(null)
+  // Session en cours (WebRTC + enregistreur) — une seule à la fois.
   const sessionRef = useRef(null)
-  const audioRef = useRef(null)
-  const urlRef = useRef(null)
+  // Cache des échantillons déjà obtenus : voiceId → URL de blob. Rejouer ne
+  // rouvre AUCUNE session, donc ne coûte rien.
+  const recordingsRef = useRef(new Map())
+  // Élément qui joue un rejeu (distinct du flux temps réel).
+  const replayRef = useRef(null)
   const timersRef = useRef([])
   const mountedRef = useRef(true)
 
-  /** Tout arrêter : session WebRTC, enregistreur, lecture, minuteurs. */
-  const teardown = useCallback(() => {
-    for (const timer of timersRef.current) clearTimeout(timer)
+  const clearTimers = useCallback(() => {
+    for (const timer of timersRef.current) clearTimeout(timer.handle ?? timer)
     timersRef.current = []
+  }, [])
+
+  /** Ferme la session en cours. Le cache de rejeu n'est PAS touché. */
+  const closeSession = useCallback(() => {
+    clearTimers()
+    const session = sessionRef.current
+    sessionRef.current = null
+    if (!session) return
     try {
-      pcRef.current?.close?.()
+      session.recorder?.state === 'recording' && session.recorder.stop()
+    } catch {
+      /* déjà arrêté */
+    }
+    try {
+      session.pc?.close?.()
     } catch {
       /* déjà fermé */
     }
-    pcRef.current = null
-    sessionRef.current = null
+    if (session.element) {
+      try {
+        session.element.pause?.()
+      } catch {
+        /* rien à arrêter */
+      }
+      session.element.srcObject = null
+    }
+  }, [clearTimers])
+
+  const stopReplay = useCallback(() => {
+    const element = replayRef.current
+    replayRef.current = null
+    if (!element) return
     try {
-      audioRef.current?.pause?.()
+      element.pause?.()
     } catch {
       /* rien à arrêter */
     }
-    if (urlRef.current) {
-      URL.revokeObjectURL(urlRef.current)
-      urlRef.current = null
-    }
+    element.currentTime = 0
   }, [])
 
+  // Nettoyage complet au démontage : sessions ET URLs de blob.
   useEffect(() => {
     mountedRef.current = true
+    const recordings = recordingsRef.current
     return () => {
       mountedRef.current = false
-      teardown()
+      closeSession()
+      stopReplay()
+      for (const url of recordings.values()) URL.revokeObjectURL(url)
+      recordings.clear()
     }
-  }, [teardown])
+  }, [closeSession, stopReplay])
 
+  /** Arrête tout ce qui joue, sans oublier le cache. */
   const stop = useCallback(() => {
-    teardown()
+    closeSession()
+    stopReplay()
     if (mountedRef.current) {
       setPlayingId(null)
       setLoadingId(null)
     }
-  }, [teardown])
+  }, [closeSession, stopReplay])
 
-  /**
-   * Joue l'aperçu d'une voix.
-   *
-   * Renvoie `{ ok }` : l'appelant n'a pas à interpréter des exceptions, et un
-   * échec doit laisser la voix sélectionnable — seul l'aperçu est indisponible.
-   */
+  /** Rejoue un échantillon déjà enregistré. Aucun appel réseau. */
+  const replay = useCallback((voiceId, url) => {
+    stopReplay()
+    const element = new Audio()
+    replayRef.current = element
+    element.src = url
+    element.onended = () => {
+      if (mountedRef.current) setPlayingId(null)
+    }
+    element.onerror = () => {
+      if (mountedRef.current) {
+        setPlayingId(null)
+        setError("L'aperçu n'a pas pu être relu.")
+      }
+    }
+    element.play?.().catch(() => {
+      if (mountedRef.current) {
+        setPlayingId(null)
+        setError("Le navigateur a refusé de lire l'aperçu.")
+      }
+    })
+  }, [stopReplay])
+
   const play = useCallback(
     async (voiceId) => {
       if (!voiceId) return { ok: false }
-      if (!previewSupported()) {
-        setError("Ce navigateur ne peut pas lire d'aperçu vocal.")
-        return { ok: false }
+
+      // 1. Déjà enregistré : rejeu gratuit, ou arrêt si c'est celui qui joue.
+      const cached = recordingsRef.current.get(voiceId)
+      if (cached) {
+        if (playingId === voiceId) {
+          stopReplay()
+          setPlayingId(null)
+          return { ok: true }
+        }
+        setError(null)
+        setLoadingId(null)
+        setPlayingId(voiceId)
+        replay(voiceId, cached)
+        return { ok: true, replayed: true }
       }
 
-      // Un clic sur la voix déjà en cours = arrêt (comportement attendu d'un lecteur).
+      // 2. Un chargement ou une écoute est en cours sur cette voix : on arrête.
       if (playingId === voiceId || loadingId === voiceId) {
         stop()
         return { ok: true }
       }
-
+      // Une autre voix joue : on la coupe avant d'en ouvrir une nouvelle.
       stop()
+
+      if (!webrtcSupported()) {
+        setError("Ce navigateur ne peut pas lire d'aperçu vocal.")
+        return { ok: false }
+      }
+
       setError(null)
       setLoadingId(voiceId)
 
-      const cleanUpOnFailure = () => {
-        teardown()
+      const session = {
+        voiceId,
+        pc: null,
+        element: null,
+        recorder: null,
+        chunks: [],
+        mimeType: recorderMimeType(),
+        settled: false,
+      }
+      sessionRef.current = session
+
+      /** Ferme la session et rend la main, sans jamais laisser de ressource. */
+      const abandon = (message) => {
+        if (session.settled) return
+        session.settled = true
+        closeSession()
         if (mountedRef.current) {
           setLoadingId(null)
           setPlayingId(null)
+          if (message) setError(message)
         }
       }
 
       try {
         const pc = new RTCPeerConnection()
-        pcRef.current = pc
+        session.pc = pc
 
-        // Le son du modèle arrive en flux : on l'attache pour l'entendre, et on
-        // l'enregistre pour pouvoir le rejouer si l'utilisateur reclique.
         const element = new Audio()
         element.autoplay = true
-        audioRef.current = element
+        session.element = element
 
-        let recorder = null
-        const chunks = []
-        const mimeType = recorderMimeType()
+        /**
+         * Fin normale : on a de quoi juger.
+         *
+         * L'ordre est impératif — `recorder.stop()`, PUIS on attend `onstop`
+         * avant de bâtir le Blob. `ondataavailable` est livré de façon
+         * asynchrone ; construire le Blob juste après `stop()` donne un fichier
+         * vide, ce qui rendait le rejeu impossible.
+         */
+        const finalize = () => {
+          if (session.settled) return
+          session.settled = true
+
+          const commit = () => {
+            const { chunks, mimeType } = session
+            if (chunks.length > 0) {
+              const blob = new Blob(chunks, mimeType ? { type: mimeType } : undefined)
+              const previous = recordingsRef.current.get(voiceId)
+              const url = URL.createObjectURL(blob)
+              recordingsRef.current.set(voiceId, url)
+              if (previous) URL.revokeObjectURL(previous)
+            }
+            closeSession()
+            if (mountedRef.current) {
+              setLoadingId(null)
+              // Si le cache a bien reçu l'échantillon, on l'annonce comme
+              // « prêt à réécouter » ; sinon l'aperçu a été entendu en direct.
+              setPlayingId(recordingsRef.current.has(voiceId) ? voiceId : null)
+            }
+          }
+
+          const recorder = session.recorder
+          if (!recorder || recorder.state === 'inactive') {
+            commit()
+            return
+          }
+
+          // `onstop` est le seul signal fiable : il arrive APRÈS le dernier
+          // `ondataavailable`. Le garde-fou empêche un navigateur fautif de
+          // bloquer l'interface pour toujours.
+          let committed = false
+          let stopGuard = null
+          const finishOnce = () => {
+            if (committed) return
+            committed = true
+            if (stopGuard) clearTimeout(stopGuard)
+            commit()
+          }
+          recorder.addEventListener?.('stop', finishOnce)
+          recorder.onstop = finishOnce
+          try {
+            recorder.stop()
+          } catch {
+            finishOnce()
+            return
+          }
+          stopGuard = setTimeout(finishOnce, RECORDER_STOP_TIMEOUT_MS)
+        }
 
         pc.ontrack = (event) => {
-          const [stream] = event.streams
+          const [stream] = event.streams ?? []
           if (!stream) return
+
+          // Le son temps réel : c'est lui qui rend l'aperçu audible tout de suite.
           element.srcObject = stream
           element.play?.().catch(() => {
             /* lecture refusée tant que l'utilisateur n'a pas interagi */
           })
+
+          // L'enregistrement n'est qu'un bonus (rejeu gratuit). Son échec ne
+          // doit pas priver l'utilisateur de l'écoute en direct.
+          if (!recorderSupported()) return
           try {
-            recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+            const recorder = new MediaRecorder(stream, session.mimeType ? { mimeType: session.mimeType } : undefined)
+            session.recorder = recorder
+            const chunks = session.chunks
             recorder.ondataavailable = (chunk) => {
               if (chunk.data?.size) chunks.push(chunk.data)
             }
             recorder.start()
           } catch {
-            // Enregistrement impossible : le son reste audible en direct, ce qui
-            // suffit à choisir. On ne fait pas échouer l'aperçu pour autant.
-            recorder = null
+            session.recorder = null
           }
         }
-
-        const stopRecording = () => {
-          if (recorder && recorder.state !== 'inactive') {
-            try {
-              recorder.stop()
-            } catch {
-              /* déjà arrêté */
-            }
-          }
-          recorder = null
-        }
-
-        // Fin de l'aperçu : on coupe la session, on fige l'enregistrement.
-        const finish = () => {
-          if (!mountedRef.current) return
-          stopRecording()
-          const finishedId = sessionRef.current?.voiceId ?? voiceId
-          teardown()
-          if (chunks.length > 0) {
-            const blob = new Blob(chunks, mimeType ? { type: mimeType } : undefined)
-            urlRef.current = URL.createObjectURL(blob)
-          }
-          setLoadingId(null)
-          setPlayingId(finishedId)
-        }
-
-        const fail = (message) => {
-          cleanUpOnFailure()
-          if (mountedRef.current) setError(message)
-        }
-
-        // L'offre doit décrire ce qu'on veut recevoir : de l'audio.
-        pc.addTransceiver('audio', { direction: 'recvonly' })
 
         pc.onconnectionstatechange = () => {
           if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-            finish()
+            finalize()
           }
         }
 
-        // Le modèle parle : on arrête d'enregistrer dès qu'on a de quoi juger.
-        const startCapture = () => {
-          const captureTimer = setTimeout(() => finish(), MAX_SAMPLE_MS)
-          timersRef.current.push(captureTimer)
-        }
+        pc.addTransceiver('audio', { direction: 'recvonly' })
 
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
 
         const negotiationTimer = setTimeout(
-          () => fail("L'aperçu vocal n'a pas répondu à temps."),
+          () => abandon("L'aperçu vocal n'a pas répondu à temps."),
           NEGOTIATION_TIMEOUT_MS,
         )
-        timersRef.current.push(negotiationTimer)
+        timersRef.current.push({ id: 'negotiation', handle: negotiationTimer })
 
-        const answer = await fetchVoicePreviewSdp(voiceId, pc.localDescription?.sdp ?? offer.sdp, {
+        const answer = await fetchVoicePreviewSdp(session.voiceId, pc.localDescription?.sdp ?? offer.sdp, {
           accessToken,
         })
         clearTimeout(negotiationTimer)
 
         if (!answer?.sdp) {
-          fail("L'aperçu vocal n'a pas pu être ouvert.")
+          abandon("L'aperçu vocal n'a pas pu être ouvert.")
           return { ok: false }
         }
 
-        sessionRef.current = { voiceId, sampleVoice: answer.sampleVoice ?? voiceId }
         await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp })
 
-        // Si aucun son n'arrive, inutile de laisser la session ouverte à facturer.
+        // Le serveur a ouvert une session facturée : on la referme au plus vite.
+        const captureTimer = setTimeout(() => finalize(), MAX_SAMPLE_MS)
+        timersRef.current.push({ id: 'capture', handle: captureTimer })
+
         const silenceTimer = setTimeout(
-          () => fail("Cette voix n'a envoyé aucun son. Réessayez."),
+          () => abandon("Cette voix n'a envoyé aucun son. Réessayez."),
           SILENCE_TIMEOUT_MS,
         )
-        timersRef.current.push(silenceTimer)
+        timersRef.current.push({ id: 'silence', handle: silenceTimer })
 
-        pc.ontrack = ((original) => (event) => {
+        // Un `ontrack` peut précéder `setRemoteDescription` : on vérifie donc
+        // aussi l'état déjà atteint, sinon on attendrait un événement déjà passé.
+        if (pc.connectionState === 'connected' || pc.getReceivers?.().some?.((r) => r.track)) {
           clearTimeout(silenceTimer)
-          original(event)
-          startCapture()
-        })(pc.ontrack)
-
-        // Le flux peut être déjà arrivé entre-temps : on arme quand même la fin.
-        if (pc.connectionState === 'connected') startCapture()
+        }
 
         return { ok: true }
       } catch (err) {
-        cleanUpOnFailure()
-        if (err?.name === 'AbortError') return { ok: false }
-        if (mountedRef.current) {
-          setError("L'aperçu vocal n'a pas pu être joué.")
-        }
+        abandon(err?.name === 'AbortError' ? null : "L'aperçu vocal n'a pas pu être joué.")
         return { ok: false }
       }
     },
-    [accessToken, loadingId, playingId, stop, teardown],
+    [accessToken, closeSession, loadingId, playingId, replay, stop, stopReplay],
   )
 
-  const supported = previewSupported()
+  /** Voix dont un échantillon est déjà en cache (rejouable sans coût). */
+  const hasRecording = useCallback((voiceId) => recordingsRef.current.has(voiceId), [])
 
-  return { play, stop, playingId, loadingId, error, supported }
+  const supported = webrtcSupported()
+
+  return { play, stop, playingId, loadingId, error, supported, hasRecording }
 }
 
 export default useVoicePreview

@@ -13,7 +13,7 @@
  * ─────────────────────────────────────────────────────────────────────────────
  * It would have been the obvious shortcut, and it would have been a lie. The
  * GPT-Live voices (brise, vesper, quartz…) are **not** the TTS voices (alloy,
- * nova, onyx, shimmer…). A sample rendered by gpt-4o-mini-tts with a voice named
+ * nova, onyx…). A sample rendered by gpt-4o-mini-tts with a voice named
  * "alloy" would not sound like brise — the user would pick a voice on the
  * strength of a recording of a different one.
  *
@@ -21,38 +21,27 @@
  * exact `audio.output.voice` a conversation uses. What you hear is what you get.
  *
  * ─────────────────────────────────────────────────────────────────────────────
- *  WHY A POST WITH AN SDP OFFER
+ *  WHO MAY ASK, AND HOW OFTEN
  * ─────────────────────────────────────────────────────────────────────────────
- * GPT-Live is reachable only through `/live/sessions`, and a session needs a
- * transport. We negotiate WebRTC, capture the assistant's first utterance,
- * record it locally, and close the session immediately. The browser is the only
- * place the audio exists: nothing is stored server-side, and the response is a
- * short text/audio payload the caller plays once.
+ * A preview costs a billed session, so it is NOT anonymous:
  *
- * The session is closed the instant we have enough audio, because billed time
- * starts at connection: a preview that lingers costs money for silence.
+ *   1. `authorizeRequest` — the same decision function `/api/chat` and
+ *      `/api/voice-session` use. No token, invalid token, or unverifiable
+ *      identity → 401/503, before any provider call.
+ *   2. `consumePreviewCredit` — a per-account token bucket, consumed in the same
+ *      call that decides, so two concurrent requests cannot both pass.
+ *      Exhausted → 429 with `Retry-After`.
+ *
+ * A Découverte account IS allowed to listen: choosing a voice is precisely what
+ * a user without Voice Live minutes needs to do. What it does NOT get is Voice
+ * Live minutes — this route never touches `voice_usage_daily`, never calls
+ * `voice_reserve`, and grants nothing. It spends only the preview credits above.
  */
 
+import { authorizeRequest, IdentityUnavailableError, readAccessEnv } from "../server/access.js";
+import { consumePreviewCredit } from "../server/previewLimit.js";
 import { DEFAULT_VOICE_ID, resolveVoice } from "../server/ai/voiceCatalog.js";
 import { buildPreviewSessionConfig } from "./_previewConfig.js";
-
-/** Route identifier, surfaced in errors so a support engineer knows where it broke. */
-const ROUTE = "voice-preview";
-
-/**
- * First non-empty value among the accepted names.
- *
- * The `VEYDRIVO_*` and `DRIVIA_*` names are kept as fallbacks: an environment
- * configured before the rename must keep working, and a preview failing while
- * chat works would be an inexplicable regression.
- */
-function readEnvVar(...names: string[]): string | undefined {
-  for (const name of names) {
-    const value = process.env[name]?.trim();
-    if (value) return value;
-  }
-  return undefined;
-}
 
 /**
  * The provider answers in a handful of seconds; anything beyond this is an
@@ -78,7 +67,6 @@ type PreviewResponse = {
   status(code: number): PreviewResponse;
   json(body: unknown): void;
   setHeader?(name: string, value: string): void;
-  end?(body?: unknown): void;
 };
 
 function bodyRecord(body: unknown): Record<string, unknown> {
@@ -86,11 +74,29 @@ function bodyRecord(body: unknown): Record<string, unknown> {
 }
 
 /**
- * The provider base URL, with the same fallback chain as `/api/voice-session`.
+ * First non-empty value among the accepted names.
  *
- * Duplicated on purpose rather than shared: the two routes must be able to
- * evolve one without the other, and a wrong shared default would break both at
- * once.
+ * The `VEYDRIVO_*` and `DRIVIA_*` names are kept as fallbacks: an environment
+ * configured before the rename must keep working, and a preview failing while
+ * chat works would be an inexplicable regression.
+ */
+function readEnvVar(...names: string[]): string | undefined {
+  for (const name of names) {
+    const value = process.env[name]?.trim();
+    if (value) return value;
+  }
+  return undefined;
+}
+
+function readRequestHeader(request: PreviewRequest, name: string): string | null {
+  const headers = request.headers ?? {};
+  const direct = headers[name] ?? headers[name.toLowerCase()];
+  const value = Array.isArray(direct) ? direct[0] : direct;
+  return typeof value === "string" && value ? value : null;
+}
+
+/**
+ * The provider base URL, with the same fallback chain as `/api/voice-session`.
  */
 function providerBaseUrl(): string {
   return (
@@ -100,31 +106,18 @@ function providerBaseUrl(): string {
 }
 
 /**
- * A stable, non-reversible identifier for the caller.
+ * Stable, non-reversible per-account tag for the provider's safety tooling.
  *
- * The preview is billed to us, so the provider should see *someone* rather than
- * an anonymous key. We deliberately do not authenticate the caller: a preview
- * must work *before* the user has a plan — that is the whole point of choosing a
- * voice — and requiring a token would exclude the very accounts that need to
- * hear what they are missing. The token, when present, is used only to derive a
- * pseudonym; it is never forwarded.
+ * Derived from the VERIFIED user id, never from the raw bearer token: the token
+ * is a credential, and a credential must not be forwarded anywhere — not even
+ * hashed into a header — once it has served its purpose of proving identity.
  */
-function safetyIdentifier(token: string | null): string {
-  if (!token) return "anonymous";
-  // Cheap, non-cryptographic mix: this is a correlation tag for the provider's
-  // abuse tooling, not a security boundary.
+function safetyIdentifier(userId: string): string {
   let hash = 0;
-  for (let index = 0; index < token.length; index += 1) {
-    hash = (hash * 31 + token.charCodeAt(index)) >>> 0;
+  for (let index = 0; index < userId.length; index += 1) {
+    hash = (hash * 31 + userId.charCodeAt(index)) >>> 0;
   }
   return `u_${hash.toString(16)}`;
-}
-
-function readBearer(header: string | string[] | undefined): string | null {
-  const raw = Array.isArray(header) ? header[0] : header;
-  if (typeof raw !== "string") return null;
-  const match = /^Bearer\s+(.+)$/i.exec(raw.trim());
-  return match?.[1]?.trim() || null;
 }
 
 export default async function handler(request: PreviewRequest, response: PreviewResponse) {
@@ -132,7 +125,38 @@ export default async function handler(request: PreviewRequest, response: Preview
     return response.status(405).json({ error: "Only POST requests are supported." });
   }
 
-  // A preview costs a session, so a missing key must fail loudly and early.
+  // ── 1. Identity, before anything that costs money ────────────────────────
+  const access = await authorizeRequest(readRequestHeader(request, "authorization")).catch(
+    (error: unknown) => {
+      if (error instanceof IdentityUnavailableError) return { identityUnavailable: error.message } as const;
+      throw error;
+    },
+  );
+  if ("identityUnavailable" in access) {
+    return response.status(503).json({ code: "identity_unavailable", error: access.identityUnavailable });
+  }
+  if (!access.ok) {
+    // 401 without a token, 401 for an invalid one, 503 when the account service
+    // is unreachable. Never a preview without a resolved account.
+    return response.status(access.status).json({ error: access.error, code: access.code });
+  }
+
+  // ── 2. Per-account budget, consumed atomically with the decision ─────────
+  const credit = consumePreviewCredit(access.userId);
+  if (!credit.ok) {
+    response.setHeader?.("Retry-After", String(credit.retryAfterSeconds));
+    return response.status(429).json({
+      code: "preview_rate_limited",
+      error:
+        "Trop d'aperçus vocaux en peu de temps. Réessayez dans un moment. / Too many voice previews. Please retry later.",
+      limit: credit.limit,
+      retryAfterSeconds: credit.retryAfterSeconds,
+    });
+  }
+
+  // ── 3. Configuration ─────────────────────────────────────────────────────
+  // `authorizeRequest` already proved the account service is configured; the
+  // provider key is a separate requirement and must fail before the call.
   const apiKey = readEnvVar("VEYVRO_AI_API_KEY", "VEYDRIVO_AI_API_KEY", "DRIVIA_AI_API_KEY");
   if (!apiKey) {
     return response.status(503).json({
@@ -140,7 +164,17 @@ export default async function handler(request: PreviewRequest, response: Preview
       error: "VEYVRO's AI provider is not configured. Set VEYVRO_AI_API_KEY on the server.",
     });
   }
+  // The store is not used by a preview, but an environment without it would mean
+  // this deployment cannot run voice at all: better to say so than to open a
+  // session the rest of the feature cannot follow up.
+  if (!readAccessEnv()) {
+    return response.status(503).json({
+      code: "not_configured",
+      error: "VEYVRO's voice store is not configured on the server.",
+    });
+  }
 
+  // ── 4. Request shape ─────────────────────────────────────────────────────
   const body = bodyRecord(request.body);
   const sdp = typeof body.sdp === "string" ? body.sdp.trim() : "";
   if (!sdp || sdp.length > MAX_SDP_CHARACTERS) {
@@ -155,9 +189,6 @@ export default async function handler(request: PreviewRequest, response: Preview
   // catalogue that changed under a cached page. `sampleVoice` tells the client
   // which voice it is *actually* hearing — never claim a voice we did not use.
   const requested = resolveVoice(body.voice);
-  // `resolveVoice(DEFAULT_VOICE_ID)` est typé nullable, mais le catalogue GARANTIT
-  // que la voix par défaut existe (un test l'affirme). On le vérifie quand même :
-  // un catalogue cassé doit produire une erreur claire, pas un `null` propagé.
   const fallbackVoice = resolveVoice(DEFAULT_VOICE_ID);
   if (!fallbackVoice) {
     return response.status(500).json({
@@ -167,6 +198,7 @@ export default async function handler(request: PreviewRequest, response: Preview
   }
   const voice = requested ?? fallbackVoice;
 
+  // ── 5. The billed call ───────────────────────────────────────────────────
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
 
@@ -176,7 +208,7 @@ export default async function handler(request: PreviewRequest, response: Preview
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
-        "OpenAI-Safety-Identifier": safetyIdentifier(readBearer(request.headers?.authorization)),
+        "OpenAI-Safety-Identifier": safetyIdentifier(access.userId),
       },
       body: JSON.stringify({
         session: buildPreviewSessionConfig(voice),
@@ -188,8 +220,7 @@ export default async function handler(request: PreviewRequest, response: Preview
     if (!upstream.ok) {
       // The provider's body may echo configuration; it is logged nowhere and
       // returned nowhere. The status alone is enough to act on.
-      const status = upstream.status === 401 || upstream.status === 403 ? 502 : 502;
-      return response.status(status).json({
+      return response.status(502).json({
         code: "provider_rejected",
         error:
           upstream.status === 401 || upstream.status === 403
@@ -199,7 +230,7 @@ export default async function handler(request: PreviewRequest, response: Preview
     }
 
     const payload = (await upstream.json().catch(() => null)) as
-      | { transport?: { sdp?: unknown }; session?: { id?: unknown } }
+      | { transport?: { sdp?: unknown } }
       | null;
 
     const answerSdp = typeof payload?.transport?.sdp === "string" ? payload.transport.sdp : "";
@@ -210,15 +241,19 @@ export default async function handler(request: PreviewRequest, response: Preview
       });
     }
 
+    // Deliberately NOT returned to the browser: the provider session id is a
+    // handle to a session the client cannot close or query, so publishing it
+    // would be exposure without use. The sample is identified by its voice.
     return response.status(200).json({
       sdp: answerSdp,
       // Which voice the sample really uses, so the picker can label it truthfully
       // even when the requested id had to be replaced.
       sampleVoice: voice.id,
-      providerSessionId: typeof payload?.session?.id === "string" ? payload.session.id : null,
-      // Billed seconds of a preview: the client closes the session as soon as it
-      // has enough audio, and this number is what makes that explicit.
+      // The sample length the client MUST enforce; the server cannot close the
+      // session itself, so this is the contract, and the client's own timer is
+      // what honours it.
       maxSampleSeconds: 6,
+      previewsLeft: credit.remaining,
     });
   } catch (error) {
     const aborted = controller.signal.aborted;
@@ -234,5 +269,5 @@ export default async function handler(request: PreviewRequest, response: Preview
   }
 }
 
-/** Exported for tests: the route name, and the bound that must never grow silently. */
-export { ROUTE, MAX_SDP_CHARACTERS, PROVIDER_TIMEOUT_MS };
+/** Exported for tests: bounds that must never grow silently. */
+export { MAX_SDP_CHARACTERS, PROVIDER_TIMEOUT_MS };

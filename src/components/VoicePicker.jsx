@@ -9,7 +9,7 @@ import { useVoicePreview } from '../lib/useVoicePreview'
 // voix de la conversation — jamais par un fichier générique, jamais par un autre
 // modèle de synthèse dont les voix ne sont pas celles de GPT-Live.
 
-function VoiceRow({ voice, selected, onSelect, onPreview, playing, loading, previewSupported }) {
+function VoiceRow({ voice, selected, onSelect, onPreview, playing, loading, previewSupported, cached }) {
   const initials = voice.label.slice(0, 1).toUpperCase()
   const disabled = !previewSupported
   return (
@@ -49,11 +49,16 @@ function VoiceRow({ voice, selected, onSelect, onPreview, playing, loading, prev
             ? "Ce navigateur ne peut pas lire d'aperçu vocal"
             : playing
               ? "Arrêter l'aperçu"
-              : `Écouter ${voice.label}`
+              : cached
+                ? `Réécouter ${voice.label} (aucune nouvelle session)`
+                : `Écouter ${voice.label}`
         }
       >
         {loading ? '…' : playing ? '■' : '▶'}
       </button>
+      {cached && !loading && !playing ? (
+        <span className="voice-preview-cached" title="Aperçu déjà écouté — réécoute immédiate" aria-hidden="true" />
+      ) : null}
     </li>
   )
 }
@@ -70,7 +75,7 @@ export default function VoicePicker({
 }) {
   const [notice, setNotice] = useState(null)
   const closeRef = useRef(null)
-  const { play, stop, playingId, loadingId, error: previewError, supported } = useVoicePreview({ accessToken })
+  const { play, stop, playingId, loadingId, error: previewError, supported, hasRecording } = useVoicePreview({ accessToken })
 
   // Un aperçu en cours doit s'arrêter quand la fenêtre se ferme : laisser une
   // session GPT-Live ouverte facturerait du silence.
@@ -151,6 +156,7 @@ export default function VoicePicker({
                   playing={playingId === voice.id}
                   loading={loadingId === voice.id}
                   previewSupported={supported}
+                  cached={hasRecording(voice.id)}
                 />
               ))}
             </ul>
@@ -169,6 +175,7 @@ export default function VoicePicker({
                     playing={playingId === voice.id}
                     loading={loadingId === voice.id}
                     previewSupported={supported}
+                  cached={hasRecording(voice.id)}
                   />
                 ))}
               </ul>
