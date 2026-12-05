@@ -257,9 +257,16 @@ export function useVoicePreview({ accessToken } = {}) {
             closeSession()
             if (mountedRef.current) {
               setLoadingId(null)
-              // Si le cache a bien reçu l'échantillon, on l'annonce comme
-              // « prêt à réécouter » ; sinon l'aperçu a été entendu en direct.
-              setPlayingId(recordingsRef.current.has(voiceId) ? voiceId : null)
+              // Plus rien ne joue : la session vient d'être fermée. On ne
+              // prétend donc PAS être en lecture. C'est le cache qui signale
+              // l'échantillon (pastille) et rend le clic suivant gratuit.
+              //
+              // Avant, on posait `playingId = voiceId` quand l'échantillon
+              // était en cache : le bouton affichait « ■ Arrêter » alors que le
+              // son était fini, et le premier clic sur ▶ exécutait la branche
+              // « déjà en lecture → arrêter ». Il fallait cliquer DEUX fois
+              // pour réécouter, sans qu'aucun son ne sorte au premier clic.
+              setPlayingId(null)
             }
           }
 
