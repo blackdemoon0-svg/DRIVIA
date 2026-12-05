@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { startVoiceSession, endVoiceSession, heartbeatVoiceSession, voiceErrorMessage } from './chatApi'
+// Descripteur de SDP : compteurs et indicateurs uniquement, jamais le contenu.
+// Le même module sert le serveur et le navigateur, donc les deux côtés
+// s'accordent sur ce qu'est une offre utilisable.
+import { describeSdp } from '../../server/webrtc/sdp.js'
 
 // Conversation vocale temps réel avec GPT-Live, en WebRTC.
 //
@@ -314,21 +318,30 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
     setMicEnabled(next)
   }, [micEnabled])
 
+  /**
+   * Attend la fin de la collecte ICE.
+   *
+   * Rend `{ complete }` : `true` seulement si l'état a réellement atteint
+   * « complete ». Avant, la fonction résolvait `undefined` aussi bien sur succès
+   * que sur expiration du délai, et l'appelant ne pouvait pas faire la
+   * différence — il envoyait donc une offre sans candidat réseau, que le
+   * fournisseur ne pouvait pas utiliser.
+   */
   const waitForIceGathering = (pc) =>
     new Promise((resolve) => {
       let settled = false
-      const done = () => {
+      const done = (complete) => {
         if (settled) return
         settled = true
         pc.removeEventListener('icegatheringstatechange', check)
-        resolve()
+        resolve({ complete })
       }
       const check = () => {
-        if (pc.iceGatheringState === 'complete') done()
+        if (pc.iceGatheringState === 'complete') done(true)
       }
-      if (pc.iceGatheringState === 'complete') return done()
+      if (pc.iceGatheringState === 'complete') return done(true)
       pc.addEventListener('icegatheringstatechange', check)
-      setTimeout(done, ICE_GATHERING_TIMEOUT_MS)
+      setTimeout(() => done(pc.iceGatheringState === 'complete'), ICE_GATHERING_TIMEOUT_MS)
     })
 
   /**
@@ -425,14 +438,42 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
         stream.getTracks().forEach((track) => pc.addTrack(track, stream))
 
         const offer = await pc.createOffer()
+        // `await` n'est pas décoratif : `localDescription` n'est renseigné
+        // qu'une fois cette promesse tenue. Lire le SDP avant donnerait `null`.
         await pc.setLocalDescription(offer)
-        await waitForIceGathering(pc)
+
+        const gathering = await waitForIceGathering(pc)
+
+        // Le SDP est lu sur `pc.localDescription`, qui reflète l'état NÉGOCIÉ
+        // (avec les candidats), et non sur l'offre initiale.
+        const localSdp = pc.localDescription?.sdp ?? null
+        const shape = describeSdp(localSdp)
+
+        // ── Ne jamais envoyer une offre qu'on sait inutilisable ──────────────
+        // Une offre sans candidat ICE n'aboutit à aucune connexion. L'envoyer
+        // quand même faisait échouer le fournisseur sur une session déjà
+        // facturée, avec un message qui ne désignait aucun coupable.
+        if (!localSdp || !shape.hasSessionSection || !shape.hasAudio || shape.candidates === 0) {
+          throw Object.assign(
+            new Error(
+              gathering.complete
+                ? "La connexion audio n'a produit aucune adresse réseau. Vérifiez votre réseau, puis réessayez."
+                : "La préparation du réseau audio a pris trop de temps. Réessayez.",
+            ),
+            {
+              name: 'VoiceSdpError',
+              code: 'invalid_offer',
+              // Ce n'est pas une erreur de microphone : ne pas la présenter comme telle.
+              sdpProblem: gathering.complete ? 'incomplete' : 'timeout',
+            },
+          )
+        }
 
         // Le contexte transmis est la fusion du fil écrit (fourni par le
         // parent) et du fil vocal de cette conversation. C'est ce qui permet à
         // VEYVRO de garder le fil après un changement de voix.
         const answer = await startVoiceSession({
-          sdp: pc.localDescription?.sdp ?? offer.sdp,
+          sdp: localSdp,
           voice: sessionVoice,
           history: mergeVoiceHistory(history, voiceHistoryRef.current),
           accessToken,
@@ -455,10 +496,21 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
         // `status` passe à « live » sur session.started ; en attendant, on reste
         // en « connecting » pour ne pas promettre une session qui n'a pas démarré.
       } catch (err) {
+        // Un SDP inutilisable n'est PAS une erreur de microphone : la présenter
+        // comme telle enverrait l'utilisateur vérifier ses permissions alors que
+        // le problème est réseau. Elle porte son propre code.
+        const isSdpError = err?.name === 'VoiceSdpError'
         const isMediaError =
+          !isSdpError &&
           typeof err?.name === 'string' &&
           (err.name.startsWith('Not') || err.name === 'TypeError' || err.name === 'SecurityError')
-        setError(isMediaError ? microphoneErrorMessage(err) : voiceErrorMessage(err))
+        setError(
+          isSdpError
+            ? err.message
+            : isMediaError
+              ? microphoneErrorMessage(err)
+              : voiceErrorMessage(err),
+        )
         setStatus('error')
         await cleanupPeer()
       } finally {

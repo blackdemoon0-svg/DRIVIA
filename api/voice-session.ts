@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { recordVoiceRejection } from "./voice-readiness.js";
+import { checkOfferSdp, describeSdp } from "../server/webrtc/sdp.js";
 import { authorizeRequest, IdentityUnavailableError, readAccessEnv } from "../server/access.js";
 import {
   activateVoiceSession,
@@ -548,11 +549,54 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   }
 
   const body = bodyRecord(request.body);
-  const sdp = typeof body.sdp === "string" ? body.sdp.trim() : "";
-  if (!sdp || sdp.length > MAX_SDP_CHARACTERS) {
+
+  // ── Le SDP est validé ICI, avant toute réservation et tout appel fournisseur ─
+  //
+  // La vérification précédente ne regardait que « chaîne non vide ». Une offre
+  // sans ligne `v=`, ou sans aucun candidat ICE, la traversait donc entièrement
+  // et n'échouait qu'auprès du fournisseur — sur une session déjà facturée, avec
+  // `failed to unmarshal SDP: EOF` pour seul message.
+  //
+  // `checkOfferSdp` distingue quatre causes (absente, vide, malformée,
+  // incomplète) et ne renvoie que des indicateurs : jamais le contenu, jamais
+  // une adresse IP. Le SDP n'entre dans aucun journal.
+  const offer = checkOfferSdp(body.sdp);
+  const offerShape = describeSdp(body.sdp);
+  if (!offer.ok) {
+    // Une ligne, expurgée par construction : longueur et compteurs seulement.
+    try {
+      console.warn(
+        `voice_offer_rejected problem=${offer.problem} length=${offerShape.length} ` +
+          `candidates=${offerShape.candidates} audio=${offerShape.hasAudio} ` +
+          `media=[${offerShape.media.join(",")}]`,
+      );
+    } catch {
+      /* la journalisation ne doit jamais faire échouer la requête */
+    }
+    const explanation: Record<typeof offer.problem, string> = {
+      missing: "Aucune description de session n'a été reçue.",
+      empty: "La description de session reçue est vide.",
+      malformed:
+        "La description de session est illisible (il manque les lignes v= ou m=).",
+      incomplete:
+        "La description de session est incomplète : aucun candidat réseau (ICE) ou pas de piste audio.",
+    };
     return response.status(400).json({
       code: "invalid_offer",
-      error: "A WebRTC session description (SDP offer) is required.",
+      problem: offer.problem,
+      // Ce que le client doit faire dépend de la cause : une offre incomplète se
+      // répare en attendant la fin de la collecte ICE, une offre vide en
+      // recréant la connexion.
+      retryable: offer.problem === "incomplete" || offer.problem === "missing",
+      error: `${explanation[offer.problem]} Réessayez. / The session description was rejected before reaching the provider (${offer.problem}).`,
+    });
+  }
+  const sdp = offer.sdp;
+  if (sdp.length > MAX_SDP_CHARACTERS) {
+    return response.status(400).json({
+      code: "invalid_offer",
+      problem: "empty",
+      error: "La description de session est trop volumineuse. / The session description is too large.",
     });
   }
 

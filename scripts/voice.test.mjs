@@ -1180,7 +1180,30 @@ function installStub({ rows = [], provider = defaultProvider, store } = {}) {
 }
 
 /** Offre SDP minimale : la route ne fait que la transmettre. */
-const OFFER_SDP = "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n";
+/**
+ * Offre SDP réaliste — et non plus les quatre lignes d'autrefois.
+ *
+ * L'ancienne valeur (`v=0` + `o=` + `s=` + `t=`) n'était une offre que parce que
+ * rien ne vérifiait sa forme : elle n'a ni section `m=audio`, ni candidat ICE.
+ * C'est précisément le type de charge que le fournisseur rejetait par
+ * « failed to unmarshal SDP: EOF ». Le fixture doit désormais être une VRAIE
+ * offre, sinon ces tests ne mesurent plus le chemin réel.
+ */
+const OFFER_SDP = [
+  "v=0",
+  "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "a=group:BUNDLE 0",
+  "a=ice-ufrag:8hhY",
+  "a=ice-pwd:asd88fgpdd777uzjYhagZg",
+  "a=fingerprint:sha-256 11:22:33:44:55:66:77:88",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "c=IN IP4 0.0.0.0",
+  "a=mid:0",
+  "a=sendrecv",
+  "a=candidate:1 1 udp 2130706431 192.168.1.10 54321 typ host",
+].join("\r\n") + "\r\n";
 
 /**
  * Réponse fournisseur par défaut : une session ouverte.
