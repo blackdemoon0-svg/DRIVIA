@@ -215,6 +215,19 @@ console.log("\n─── La config corrigée passe le schéma ───");
   check("effort de raisonnement valide", EFFORTS.includes(config.delegation.responses.reasoning.effort));
   check("store = false", config.store === false);
 
+  // Délégation alignée sur la configuration de référence GPT-Live.
+  check(
+    "parallel_tool_calls = false",
+    config.delegation.responses.parallel_tool_calls === false,
+    String(config.delegation.responses.parallel_tool_calls),
+  );
+  check(
+    "tools contient web_search",
+    Array.isArray(config.delegation.responses.tools) &&
+      config.delegation.responses.tools.some((t) => t.type === "web_search"),
+    JSON.stringify(config.delegation.responses.tools),
+  );
+
   const preview = buildPreviewSessionConfig(voice);
   ok("aperçu : aucun champ hors schéma", preview);
   check("aperçu sans plafond de jetons inventé", preview.max_response_output_tokens === undefined);

@@ -23,6 +23,8 @@ import VEYVRO_SYSTEM_PROMPT from "../server/veyvroSystemPrompt.js";
 import {
   LIVE_DELEGATION_EFFORT,
   LIVE_DELEGATION_MODEL,
+  LIVE_DELEGATION_PARALLEL_TOOL_CALLS,
+  LIVE_DELEGATION_TOOLS,
   LIVE_MODEL,
   type LiveVoice,
 } from "../server/ai/voiceCatalog.js";
@@ -109,6 +111,8 @@ export type LiveSessionConfig = {
       model: string;
       instructions: string;
       reasoning: { effort: string };
+      parallel_tool_calls: boolean;
+      tools?: ReadonlyArray<{ type: string }>;
     };
   };
   store: boolean;
@@ -151,6 +155,10 @@ export function buildLiveSessionConfig(voice: LiveVoice): LiveSessionConfig {
         // only states what belongs to the backend.
         instructions: `${VEYVRO_SYSTEM_PROMPT}\n\n${BACKEND_INSTRUCTIONS}`,
         reasoning: { effort: LIVE_DELEGATION_EFFORT },
+        // Séquentiel : un seul appel d'outil à la fois, pour que la réponse
+        // parlée ne s'appuie jamais sur un résultat encore en vol.
+        parallel_tool_calls: LIVE_DELEGATION_PARALLEL_TOOL_CALLS,
+        tools: LIVE_DELEGATION_TOOLS,
       },
     },
     store: false,

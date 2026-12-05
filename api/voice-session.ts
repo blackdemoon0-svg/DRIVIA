@@ -333,7 +333,7 @@ export async function createLiveSession(options: {
 export function classifyLiveError(
   status: number,
   payload: unknown,
-): { ok: false; status: number; code: string; error: string } {
+): { ok: false; status: number; code: string; error: string; param?: string | null } {
   const rawError =
     typeof payload === "object" && payload !== null && "error" in payload
       ? (payload as { error?: unknown }).error
@@ -345,6 +345,14 @@ export function classifyLiveError(
   const upstreamCode = typeof errorObj?.code === "string" ? errorObj.code.toLowerCase() : "";
   const upstreamMessage =
     typeof errorObj?.message === "string" ? errorObj.message.toLowerCase() : "";
+  // `param` NOMME le champ fautif (« session.audio.input »). C'est la seule
+  // information qui permette de corriger sans deviner, et elle était ignorée :
+  // le 400 était remplacé par un texte générique, sans être journalisé nulle
+  // part. Trois tours de diagnostic ont été perdus à cause de cela.
+  const upstreamParam =
+    typeof errorObj?.param === "string" && /^[A-Za-z0-9_.\[\]]{1,120}$/.test(errorObj.param)
+      ? errorObj.param
+      : "";
 
   if (status === 401 || upstreamCode === "invalid_api_key") {
     return {
@@ -404,12 +412,17 @@ export function classifyLiveError(
     };
   }
   if (status === 400) {
+    // Le fournisseur a dit CE QUI est invalide. On le transmet au lieu de
+    // l'effacer : sans `param`, l'exploitant ne peut que deviner.
+    const field = upstreamParam ? ` Champ refusé : ${upstreamParam}.` : "";
+    const detail = typeof errorObj?.message === "string" ? ` (${errorObj.message})` : "";
     return {
       ok: false,
       status: 400,
       code: "invalid_session",
+      param: upstreamParam || null,
       error:
-        "La demande de session vocale est invalide. / The voice session request is invalid.",
+        `La demande de session vocale est invalide.${field} / The voice provider rejected the session request.${field}${detail}`,
     };
   }
   return {
@@ -537,6 +550,15 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   });
 
   if (!created.ok) {
+    // ── Le diagnostic doit survivre au chemin de retour ──────────────────────
+    // Le corps de la réponse du fournisseur peut contenir des détails internes :
+    // il n'est donc jamais renvoyé tel quel. Mais son `param` désigne un NOM DE
+    // CHAMP de notre propre payload — filtré par `classifyLiveError` — et c'est
+    // la seule information qui permette de corriger. On le transmet au client,
+    // qui l'affiche, plutôt que de le perdre.
+    if ("param" in created && created.param) {
+      response.setHeader("X-Voice-Rejected-Param", String(created.param));
+    }
     // A session that never started must not cost the user any of their minutes.
     // The refund is idempotent in the database, so a retried request cannot
     // give the reservation back twice.

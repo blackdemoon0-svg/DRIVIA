@@ -37,6 +37,7 @@
     "test:diag-indicator": "tsx --import ./scripts/diag/register.mjs scripts/diag/readiness-indicator.test.mjs",
     "test:live-schema": "tsx scripts/diag/live-schema.test.mjs",
     "test:transcript-speaker": "tsx --import ./scripts/diag/register.mjs scripts/diag/transcript-speaker.test.mjs",
+    "test:provider-rejection": "tsx scripts/diag/provider-rejection.test.mjs",
     "ai:models": "tsx scripts/ai-model-check.mjs",
     "test:plan-change": "tsx scripts/paddle-plan-change.test.mjs",
     "test:activation": "tsx scripts/paddle-activation.test.mjs"

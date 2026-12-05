@@ -197,6 +197,26 @@ export const LIVE_DELEGATION_MODEL = "gpt-6-luna";
 export const LIVE_DELEGATION_EFFORT: ReasoningEffort = "low";
 
 /**
+ * Appels d'outils parallèles pendant une délégation.
+ *
+ * `false` par choix : en conversation vocale, le backend parle pendant qu'il
+ * travaille. Deux appels d'outils simultanés rendraient l'ordre des résultats
+ * imprévisible, et la réponse entendue pourrait s'appuyer sur un résultat encore
+ * en vol. Séquentiel = déterministe, au prix d'un aller-retour.
+ */
+export const LIVE_DELEGATION_PARALLEL_TOOL_CALLS = false;
+
+/**
+ * Outils mis à disposition du modèle de délégation.
+ *
+ * `web_search` est demandé : sans lui, VEYVRO ne peut pas répondre sur un tarif,
+ * une disponibilité ou une référence récente — exactement ce qu'un utilisateur
+ * attend d'un assistant automobile. C'est un outil hébergé par le fournisseur :
+ * aucun service tiers n'est appelé depuis notre code.
+ */
+export const LIVE_DELEGATION_TOOLS = [{ type: "web_search" as const }];
+
+/**
  * Transcription de l'appelant : PLUS DE CONSTANTE DE MODÈLE, VOLONTAIREMENT.
  *
  * ─────────────────────────────────────────────────────────────────────────────

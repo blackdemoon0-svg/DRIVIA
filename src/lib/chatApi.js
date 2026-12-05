@@ -187,6 +187,7 @@ export class VoiceApiError extends Error {
     this.name = 'VoiceApiError'
     this.status = status
     this.code = code ?? null
+    this.rejectedParam = meta.rejectedParam ?? null
     this.retryAfterSeconds = meta.retryAfterSeconds ?? null
     this.limitMinutes = meta.limitMinutes ?? null
     this.remainingSeconds = meta.remainingSeconds ?? null
@@ -216,6 +217,9 @@ async function voiceRequest(path, { method = 'GET', accessToken, body, signal } 
       payload?.error ?? 'Le service vocal a renvoyé une erreur.',
       payload?.code ?? 'provider_error',
       {
+        // Champ refusé par le fournisseur : il vient d'un en-tête, donc il
+        // survit même quand le corps de la réponse est générique.
+        rejectedParam: response.headers.get('x-voice-rejected-param') ?? null,
         retryAfterSeconds: Number(response.headers.get('retry-after') ?? payload?.retryAfterSeconds) || null,
         limitMinutes: payload?.limit ?? null,
         remainingSeconds: payload?.remainingSeconds ?? null,
@@ -301,6 +305,10 @@ export function voiceErrorMessage(error) {
     return "La conversation vocale n'est pas disponible pour ce compte pour le moment."
   if (code === 'identity_unavailable') return 'Le service de compte est momentanément indisponible. Réessayez.'
   if (code === 'invalid_offer') return 'La connexion audio n’a pas pu être préparée. Réessayez.'
+  if (code === 'invalid_session')
+    return error?.rejectedParam
+      ? `Le fournisseur vocal a refusé la session (champ : ${error.rejectedParam}).`
+      : 'Le fournisseur vocal a refusé la session. Le détail est dans la réponse du serveur.'
   // Causes de configuration : elles doivent être nommées, pas noyées dans un
   // « réessayez plus tard » que rien ne résoudra. Ce sont des défauts de
   // déploiement, pas des aléas réseau.
