@@ -1165,3 +1165,64 @@ html, body { max-width: 100%; overflow-x: clip; }
 
 /* Le conteneur du composeur doit porter les messages d'erreur positionnés. */
 .composer-actions { position: relative; }
+
+/* ------------------------------------------------------------------ */
+/* Page de diagnostic audio (/diagnostic-audio)                        */
+/* Lisible sans jargon : un voyant, un mot, une mesure.                */
+/* ------------------------------------------------------------------ */
+.diag-shell {
+  max-width: 720px; margin: 0 auto; padding: 28px 20px 64px;
+  display: flex; flex-direction: column; gap: 22px;
+}
+.diag-title { font-size: 22px; font-weight: 700; color: var(--text); margin: 0; }
+.diag-lead { font-size: 13.5px; line-height: 1.6; color: var(--text-2); margin: 0; }
+.diag-subtitle { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 0 0 10px; text-transform: uppercase; letter-spacing: 0.04em; }
+.diag-count { color: var(--text-3); font-weight: 500; }
+
+.diag-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.diag-steps li { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.diag-steps .primary-button { width: 100%; justify-content: center; }
+.diag-steps .primary-button:disabled { opacity: 0.5; cursor: not-allowed; }
+.diag-hint { font-size: 11.5px; color: var(--text-3); padding-left: 2px; }
+.diag-stage { font-size: 12.5px; color: var(--accent-2); margin: 0; }
+
+.diag-checks { border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+.diag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.diag-row { display: flex; gap: 12px; align-items: flex-start; }
+.diag-row-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.diag-row-label { font-size: 13.5px; color: var(--text); }
+.diag-row-detail { font-size: 11.5px; color: var(--text-3); line-height: 1.45; }
+
+/* Voyants : la couleur ne porte jamais l'information seule — le glyphe aussi. */
+.diag-dot {
+  width: 22px; height: 22px; border-radius: 50%; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 13px; font-weight: 700; line-height: 1;
+  border: 1px solid var(--border); color: var(--text-3);
+}
+.diag-dot-idle { background: rgba(255, 255, 255, 0.03); }
+.diag-dot-pass { background: rgba(34, 197, 94, 0.16); border-color: rgba(34, 197, 94, 0.55); color: #4ade80; }
+.diag-dot-fail { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.55); color: #f87171; }
+.diag-dot-unknown { background: rgba(234, 179, 8, 0.14); border-color: rgba(234, 179, 8, 0.5); color: #facc15; }
+
+.diag-verdict {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  border-radius: 14px; padding: 16px 18px; border: 1px solid var(--border);
+}
+.diag-verdict-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-3); }
+.diag-verdict-value { font-size: 20px; font-weight: 800; letter-spacing: 0.02em; }
+.diag-verdict-idle { background: rgba(255, 255, 255, 0.03); }
+.diag-verdict-idle .diag-verdict-value { color: var(--text-3); }
+.diag-verdict-pass { background: rgba(34, 197, 94, 0.1); border-color: rgba(34, 197, 94, 0.5); }
+.diag-verdict-pass .diag-verdict-value { color: #4ade80; }
+.diag-verdict-fail { background: rgba(239, 68, 68, 0.1); border-color: rgba(239, 68, 68, 0.5); }
+.diag-verdict-fail .diag-verdict-value { color: #f87171; }
+
+.diag-actions { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.diag-report {
+  width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px; line-height: 1.55; color: var(--text-2);
+  background: rgba(0, 0, 0, 0.35); border: 1px solid var(--border);
+  border-radius: 12px; padding: 14px; resize: vertical;
+}
+.diag-footnote { font-size: 11.5px; color: var(--text-3); line-height: 1.55; margin: 0; }

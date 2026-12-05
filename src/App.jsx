@@ -15,11 +15,12 @@ import HelpView from './components/HelpView'
 import VoiceLiveButton from './components/VoiceLiveButton'
 import QuoteDialog from './components/QuoteDialog'
 import AboutDialog from './components/AboutDialog'
+import AudioDiagnostic from './components/AudioDiagnostic'
 
 export default function App() {
   const { user, isDemo, status, session } = useAuth()
   const chat = useChat()
-  const [view, setView] = useState('chat')
+  const [view, setView] = useState(() => (typeof window !== 'undefined' && window.location.pathname.startsWith('/diagnostic-audio') ? 'diagnostic' : 'chat'))
   const [authMode, setAuthMode] = useState('signin')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [quoteOpen, setQuoteOpen] = useState(false)
@@ -215,6 +216,21 @@ export default function App() {
               mode={authMode}
               onModeChange={setAuthMode}
               onSignedIn={() => navigate('chat')}
+            />
+          )}
+          {/*
+            Page de diagnostic audio, servie sur /diagnostic-audio.
+            Elle est protégée deux fois : le composant refuse de s'afficher sans
+            session, et la route serveur `/api/voice-preview` exige de toute façon
+            un jeton valide. Un aperçu coûte de l'argent : aucun visiteur
+            anonyme ne doit pouvoir en déclencher un.
+          */}
+          {view === 'diagnostic' && (
+            <AudioDiagnostic
+              onBack={() => {
+                setAuthMode('signin')
+                navigate('auth')
+              }}
             />
           )}
         </main>
