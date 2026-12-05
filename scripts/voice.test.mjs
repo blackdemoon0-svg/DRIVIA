@@ -1486,7 +1486,7 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
     pass("/api/voice-profiles : compte sans préférence → brise");
   }
 
-  // Le bouton Live est masqué côté client sur `voiceMinutesPerDay === 0`. La
+  // Le bouton Live est DÉSACTIVÉ côté client sur `voiceMinutesPerDay === 0`. La
   // route doit donc ANNONCER la limite de la formule, sinon le client ne peut
   // pas distinguer « zéro minute » de « limite inconnue » et afficherait un
   // bouton voué au refus serveur.
@@ -1509,9 +1509,9 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
     assert.equal(
       out.body.voiceMinutesPerDay,
       0,
-      "Découverte annonce 0 minute : le bouton Live sera masqué",
+      "Découverte annonce 0 minute : le bouton Live sera désactivé",
     );
-    pass("/api/voice-profiles : Découverte annonce 0 minute → bouton Live masqué");
+    pass("/api/voice-profiles : Découverte annonce 0 minute → bouton Live désactivé");
   }
 
   // Un visiteur anonyme ne reçoit aucune limite : le bouton n'est pas rendu

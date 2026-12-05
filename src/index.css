@@ -1069,6 +1069,13 @@ html, body { max-width: 100%; overflow-x: clip; }
   position: absolute; bottom: calc(100% + 8px); left: 0;
   margin: 0; font-size: 11px; color: var(--text-3);
 }
+/* Formule sans voix : le bouton reste posé mais inactif, et cette note dit
+   pourquoi. Même ancrage que l'erreur et le quota, pour ne pas déplacer la
+   barre de saisie quand la note apparaît. */
+.voice-live-hint {
+  position: absolute; bottom: calc(100% + 8px); left: 0; right: 0;
+  margin: 0; font-size: 11px; line-height: 1.4; color: var(--text-3);
+}
 
 /* --- Sélecteur --- */
 .voice-picker {
