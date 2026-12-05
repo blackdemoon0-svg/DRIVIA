@@ -21,7 +21,7 @@
  * - `ENTITLED_STATUSES` — the statuses that can still give access while the
  *   paid period runs. This is what the chat obeys.
  * - `BLOCKING_STATUSES` — the statuses named in the partial unique index on
- *   `paddle_customer_id` (0001_subscriptions.sql). A stored row in one of
+ *   `paddle_customer_id` (supabase/migrations/.archive/0001_subscriptions.sql). A stored row in one of
  *   these statuses makes a second subscription for the same Paddle customer
  *   fail with a 409.
  *
@@ -68,7 +68,7 @@ export const ENTITLED_STATUSES = ["active", "trialing", "past_due", "canceled"] 
 
 /**
  * Statuses named by the partial unique index on `paddle_customer_id`
- * (`0001_subscriptions.sql`). A stored row in one of them refuses a second
+ * (`supabase/migrations/.archive/0001_subscriptions.sql`). A stored row in one of them refuses a second
  * subscription for the same Paddle customer.
  *
  * Keep this in step with the migration: the database is the authority, and a

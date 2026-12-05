@@ -137,7 +137,7 @@ function decide(plan, snapshot, activity = IDLE) {
   // The list in `subscriptionAccess.ts` must stay identical to the predicate of
   // the partial unique index, because that predicate is what really refuses the
   // second subscription. A drift here would silently re-open the double purchase.
-  const sql = readFileSync(new URL("../supabase/migrations/0001_subscriptions.sql", import.meta.url), "utf8");
+  const sql = readFileSync(new URL("../supabase/migrations/.archive/0001_subscriptions.sql", import.meta.url), "utf8");
   const indexBlock = sql.slice(sql.indexOf("subscriptions_paddle_customer_id_idx"));
   const predicate = indexBlock.slice(0, indexBlock.indexOf(";"));
   const statuses = [...predicate.matchAll(/'([a-z_]+)'/g)].map((match) => match[1]).sort();

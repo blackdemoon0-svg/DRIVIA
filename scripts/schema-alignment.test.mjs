@@ -19,7 +19,7 @@ function pass(label) {
   console.log(`PASS  ${label}`);
 }
 
-const sql = readFileSync("supabase/migrations/0002_align_subscriptions.sql", "utf8");
+const sql = readFileSync("supabase/migrations/.archive/0002_align_subscriptions.sql", "utf8");
 const webhookSource = readFileSync("api/paddle-webhook.ts", "utf8");
 
 /** Columns declared in the migration's verification block. */
