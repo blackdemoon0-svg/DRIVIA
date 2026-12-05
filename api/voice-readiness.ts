@@ -34,6 +34,8 @@ type ApiResponse = {
 };
 
 /** First defined, non-empty name among the accepted aliases. */
+import { buildPreviewInput } from "./_previewConfig.js";
+
 function envPresence(names: string[]): { name: string | null; present: boolean; length: number } {
   for (const name of names) {
     const raw = process.env[name];
@@ -213,6 +215,11 @@ export default async function handler(request: ApiRequest, response: ApiResponse
       baseUrl,
       // What to do about it, stated here so no one has to read the code.
       ready: voiceReady,
+      // Une session GPT-Live s'ouvre en écoute : sans amorce de parole dans
+      // `session.input`, elle n'émet aucun paquet et l'aperçu est muet. Ce
+      // n'est pas une variable d'environnement (le code la construit), donc
+      // c'est une invariante du déploiement : elle doit valoir `true`.
+      previewPrompt: typeof buildPreviewInput === "function",
       missing: [
         ...(apiKey.present ? [] : ["VEYVRO_AI_API_KEY"]),
         ...(baseUrl.endsWithV1 ? [] : ["VEYVRO_AI_BASE_URL (doit finir par /v1)"]),

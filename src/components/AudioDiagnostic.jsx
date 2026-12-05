@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../lib/auth'
 import { useVoicePreview } from '../lib/useVoicePreview'
+import { describePreviewSignal, describeProviderEvents, PREVIEW_LEVELS } from '../lib/previewSignal'
 import {
   STATUS,
   CAPTURE_MS,
@@ -48,6 +49,18 @@ const STAGE_LABELS = {
   playing: 'lecture démarrée',
 }
 
+/**
+ * Les cinq preuves, dans l'ordre où elles doivent se succéder. Chacune est un
+ * fait mesuré, pas une déduction : la première qui manque désigne la panne.
+ */
+const LEVEL_LABELS = {
+  connection: 'Connexion WebRTC établie',
+  track: 'Piste audio distante reçue et « live »',
+  data: 'Données audio réellement reçues (octets + paquets)',
+  signal: 'Signal audio non nul (niveau > 0)',
+  playback: 'Lecture effective (le média avance)',
+}
+
 const INITIAL_CHECKS = [
   // Premier voyant, car il explique à lui seul les deux erreurs observées :
   // sans clé sur CE déploiement, ni le mode vocal ni l'aperçu ne peuvent
@@ -90,7 +103,7 @@ function statusLabel(status) {
 export default function AudioDiagnostic({ onBack }) {
   const { user, session, status: authStatus } = useAuth()
   const accessToken = session?.access_token ?? null
-  const { play, stop, hasRecording, lastStage } = useVoicePreview({ accessToken })
+  const { play, stop, hasRecording, lastStage, signal, providerEvents } = useVoicePreview({ accessToken })
 
   const [checks, setChecks] = useState(INITIAL_CHECKS)
   const [limiter, setLimiter] = useState({ status: STATUS.idle, detail: null })
@@ -109,6 +122,20 @@ export default function AudioDiagnostic({ onBack }) {
   // pas — casque, sortie audio, volume). Le hook n'expose qu'une étiquette
   // fermée : ni SDP, ni clé, ni identifiant n'y transite.
   const [reachedStage, setReachedStage] = useState('idle')
+  // Mesure RÉELLE : connexion, piste, données, signal, lecture. Retient le
+  // meilleur état atteint — un relevé pris au mauvais instant dirait « rien »
+  // alors que le son est passé juste après.
+  const [bestSignal, setBestSignal] = useState(null)
+  useEffect(() => {
+    if (!signal) return
+    setBestSignal((prev) => {
+      const rang = (niveau) => PREVIEW_LEVELS.indexOf(niveau ?? '')
+      if (!prev) return signal
+      return rang(signal.highest) >= rang(prev.highest)
+        ? { ...signal, track: prev.track || signal.track, data: prev.data || signal.data }
+        : prev
+    })
+  }, [signal])
   useEffect(() => {
     if (!busy) return undefined
     const timer = setInterval(() => setReachedStage(lastStage?.() ?? 'idle'), 250)
@@ -154,8 +181,15 @@ export default function AudioDiagnostic({ onBack }) {
         if (data.voice.ready) {
           setCheck(
             'config',
+            // L'amorce de parole fait partie de la configuration : sans elle,
+            // la session s'ouvre en ÉCOUTE et n'émet aucun paquet audio, ce qui
+            // ressemble trait pour trait à une panne de lecture. On l'affiche
+            // donc avec la clé et l'adresse, au même niveau.
             STATUS.pass,
-            `${apiKey.name} présente (${apiKey.length} caractères) · ${baseUrl.value}`,
+            `${apiKey.name} présente (${apiKey.length} caractères) · ${baseUrl.value}` +
+              (data.voice.previewPrompt === false
+                ? " · AMORCE DE PAROLE ABSENTE — l'aperçu restera muet"
+                : ''),
           )
         } else {
           setCheck('config', STATUS.fail, `Manque : ${missing.join(', ')} — à ajouter dans Vercel puis redéployer.`)
@@ -550,6 +584,54 @@ export default function AudioDiagnostic({ onBack }) {
           </span>
         ) : null}
       </section>
+
+      {/*
+        Les cinq preuves, séparées. C'est le cœur du diagnostic : « la connexion
+        est établie » et « un son est produit » sont deux faits différents, et
+        les confondre est exactement ce qui a fait conclure à tort, deux fois,
+        que l'aperçu fonctionnait.
+      */}
+      <section className="diag-checks" aria-live="polite">
+        {PREVIEW_LEVELS.map((niveau) => {
+          const atteint = Boolean(bestSignal?.[niveau])
+          return (
+            <div key={niveau} className="diag-row">
+              {/* Le glyphe porte l'information autant que la couleur. */}
+              <span className={`diag-dot diag-dot-${atteint ? 'pass' : 'idle'}`} aria-hidden="true">
+                {atteint ? '✓' : ''}
+              </span>
+              <span className="diag-row-body">
+                <span className="diag-row-label">{LEVEL_LABELS[niveau]}</span>
+                <span className="diag-row-detail">
+                  {atteint ? 'mesuré' : bestSignal ? 'non observé' : 'pas encore mesuré'}
+                </span>
+              </span>
+            </div>
+          )
+        })}
+      </section>
+
+      {bestSignal ? (
+        <p className="diag-hint">{describePreviewSignal(bestSignal)}</p>
+      ) : null}
+
+      {providerEvents ? (
+        <p className="diag-hint">
+          Fournisseur : {providerEvents.total} événement(s) · session démarrée{' '}
+          {providerEvents.started > 0 ? 'oui' : 'non'} · audio produit{' '}
+          {providerEvents.speaking > 0 ? 'oui' : 'non'}
+          {providerEvents.errors > 0 ? ` · ${providerEvents.errors} erreur(s)` : ''}.
+          <br />
+          {describeProviderEvents(providerEvents)}
+        </p>
+      ) : null}
+
+      {bestSignal && bestSignal.playback ? (
+        <p className="diag-hint">
+          Le navigateur lit réellement le flux. Si vous n'entendez rien, la cause est en aval de
+          l'application : volume du système, sortie audio sélectionnée, ou casque débranché.
+        </p>
+      ) : null}
 
       <div className="diag-actions">
         <button type="button" className="secondary-button" onClick={copyReport}>

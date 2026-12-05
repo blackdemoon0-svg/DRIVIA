@@ -23,6 +23,11 @@ export type PreviewSessionConfig = {
   instructions: string;
   audio: { output: { voice: string } };
   /**
+   * L'amorce de parole : ce qui fait PARLER la session. Une session GPT-Live
+   * s'ouvre en écoute — sans ce champ, elle n'émet aucun paquet audio.
+   */
+  input: PreviewInputMessage[];
+  /**
    * No delegation, and NO output-token cap.
    *
    * `max_response_output_tokens` existed only in the Realtime API. The GPT-Live
@@ -73,10 +78,64 @@ export function buildPreviewSessionConfig(voice: LiveVoice): PreviewSessionConfi
     // One sentence only: the instructions above already stop the model, and the
     // session schema offers no per-response token cap to enforce it here.
     audio: { output: { voice: voice.id } },
+    // Sans ce message, la session reste en écoute et n'émet RIEN. C'est la
+    // cause du silence, pas la lecture côté navigateur.
+    input: buildPreviewInput(voice),
   };
 }
 
 /** Every sentence is non-empty and ends like a sentence: guards the table above. */
+/**
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  L'AMORCE DE PAROLE — sans elle, l'aperçu est MUET
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Une session GPT-Live s'ouvre en ÉCOUTE, pas en parole. C'est écrit dans
+ * `_liveConfig.ts` à propos du mode conversation, et c'est exactement ce qui
+ * arrivait ici : l'aperçu négociait une piste audio `recvonly`, le fournisseur
+ * n'avait aucune raison de parler, aucun paquet n'était émis — et l'interface
+ * affichait un chargement puis « aucun son ».
+ *
+ * Le mode conversation évite ce piège en envoyant un message `developer` dans
+ * `session.input` (« A Live session starts listening, not talking: without
+ * this, the user opens the microphone and hears silence »). L'aperçu, lui,
+ * n'envoyait que `instructions` — qui DÉCRIT la scène sans jamais la déclencher.
+ * Un modèle qui écoute n'interprète pas une consigne comme une demande de
+ * parler.
+ *
+ * On envoie donc le même mécanisme, avec un contenu propre à l'aperçu : une
+ * seule réplique, celle qu'on veut entendre, puis silence.
+ *
+ * Forme validée par le mode conversation (`buildGreetingMessage`) : message
+ * `developer` à contenu `input_text`. On n'invente aucun champ.
+ */
+export type PreviewInputMessage = {
+  type: "message";
+  role: "developer";
+  content: Array<{ type: "input_text"; text: string }>;
+};
+
+export function buildPreviewInput(voice: LiveVoice): PreviewInputMessage[] {
+  const sentence = SAMPLE_SENTENCE[voice.language] ?? FALLBACK_SENTENCE;
+
+  return [
+    {
+      type: "message",
+      role: "developer",
+      content: [
+        {
+          type: "input_text",
+          text: [
+            "Speak now, without waiting for the user to say anything.",
+            "Say exactly this sentence once, with natural intonation, then stop:",
+            sentence,
+            "Do not add words, do not greet, do not ask questions.",
+          ].join(" "),
+        },
+      ],
+    },
+  ];
+}
+
 export function sampleSentenceFor(language: string): string {
   return SAMPLE_SENTENCE[language] ?? FALLBACK_SENTENCE;
 }

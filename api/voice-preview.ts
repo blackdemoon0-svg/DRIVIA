@@ -324,6 +324,10 @@ export default async function handler(request: PreviewRequest, response: Preview
         "OpenAI-Safety-Identifier": safetyIdentifier(access.userId),
       },
       body: JSON.stringify({
+        // `session.input` (porté par la config) est ce qui fait PARLER le
+        // modèle. Sans lui, la session s'ouvre en écoute : aucun paquet audio
+        // n'est émis, et l'aperçu reste muet malgré une connexion parfaitement
+        // établie.
         session: buildPreviewSessionConfig(voice),
         transport: { type: "webrtc", sdp },
       }),

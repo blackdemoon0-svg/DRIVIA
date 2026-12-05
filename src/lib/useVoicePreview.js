@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchVoicePreviewSdp } from './chatApi'
+import {
+  classifyPreviewSignal,
+  classifyProviderEvents,
+  describeProviderEvents,
+  readInboundAudioStats,
+} from './previewSignal'
 import { describeSdp } from '../../server/webrtc/sdp.js'
 import { createTraceId } from '../../server/webrtc/trace.js'
 
@@ -116,6 +122,13 @@ function playbackErrorMessage(error) {
 
 export function useVoicePreview({ accessToken } = {}) {
   const [playingId, setPlayingId] = useState(null)
+  // Mesure RÉELLE de ce qui sort de l'aperçu (connexion, piste, données,
+  // signal, lecture). Remplace les indices trompeurs (`ontrack`, `paused`).
+  const [signal, setSignal] = useState(null)
+  // Ce que le FOURNISSEUR a dit : démarré, en train de parler, en erreur.
+  // Sans cela, « il n'émet rien » et « le navigateur ne joue pas » ont le même
+  // symptôme — un silence — et le diagnostic se trompe de coupable.
+  const [providerEvents, setProviderEvents] = useState(null)
   const [loadingId, setLoadingId] = useState(null)
   const [error, setError] = useState(null)
   // Code machine de la dernière erreur (missing_api_key, preview_daily_limit…),
@@ -132,6 +145,8 @@ export function useVoicePreview({ accessToken } = {}) {
   const lastStageRef = useRef('idle')
   // Annule le garde-fou de silence depuis `attemptPlay` (portée différente).
   const cancelSilenceRef = useRef(null)
+  // Arrête le sondage de signal de la session en cours.
+  const stopSignalRef = useRef(null)
   // Vrai tant qu'une ouverture d'aperçu est en vol : empêche deux sessions
   // facturées pour un seul geste de l'utilisateur.
   const inFlightRef = useRef(false)
@@ -148,6 +163,14 @@ export function useVoicePreview({ accessToken } = {}) {
   /** Ferme la session en cours. Le cache de rejeu n'est PAS touché. */
   const closeSession = useCallback(() => {
     clearTimers()
+    // Le sondage de signal doit cesser AVANT `pc.close()` : sinon la prochaine
+    // itération interroge une connexion morte.
+    try {
+      stopSignalRef.current?.()
+    } catch {
+      /* déjà arrêté */
+    }
+    stopSignalRef.current = null
     const session = sessionRef.current
     sessionRef.current = null
     if (!session) return
@@ -353,6 +376,72 @@ export function useVoicePreview({ accessToken } = {}) {
         element.autoplay = true
         session.element = element
 
+        /**
+         * ── MESURE RÉELLE DU SIGNAL ───────────────────────────────────────────
+         *
+         * `ontrack` et `paused === false` ne prouvent rien : une piste peut être
+         * négociée sans transporter un octet, et un élément peut « jouer » un
+         * flux vide. Le seul témoin fiable est `getStats()` : il compte les
+         * octets et les paquets réellement reçus, et expose le niveau audio.
+         *
+         * On l'interroge toutes les 400 ms pendant la session, et on retient le
+         * MEILLEUR état atteint — un échantillon pris au mauvais instant dirait
+         * « rien » alors que le son est passé juste après.
+         */
+        let best = { connected: false, stats: null, playedSeconds: 0 }
+        let baseTime = null
+        let closed = false
+
+        const sample = async () => {
+          if (closed) return
+          const stats = pc.getStats ? readInboundAudioStats(await pc.getStats().catch(() => null)) : null
+          const receivers = pc.getReceivers?.() ?? []
+          const track = receivers.find((r) => r?.track?.kind === 'audio')?.track ?? null
+
+          // Progression réelle dans le média : c'est la seule preuve que
+          // l'élément rend quelque chose, indépendamment de `paused`.
+          if (baseTime === null && typeof element.currentTime === 'number') baseTime = element.currentTime
+          const avance = typeof element.currentTime === 'number' && baseTime !== null ? element.currentTime - baseTime : 0
+
+          const connected = pc.connectionState === 'connected' || pc.connectionState === 'completed'
+          best = {
+            connected: best.connected || connected,
+            // On garde la mesure la plus riche : des octets déjà vus ne
+            // redeviennent pas « zéro » parce qu'un échantillon tombe entre
+            // deux paquets.
+            stats:
+              stats?.found && (stats.bytesReceived > (best.stats?.bytesReceived ?? 0) || !best.stats)
+                ? stats
+                : best.stats,
+            playedSeconds: Math.max(best.playedSeconds, avance),
+          }
+
+          if (mountedRef.current) {
+            setSignal(
+              classifyPreviewSignal({
+                connected: best.connected,
+                track,
+                stats: best.stats,
+                // On transmet l'état BRUT de l'élément : `paused` est une
+                // propriété du navigateur, pas une interprétation. La classer
+                // ici reviendrait à juger deux fois la même chose.
+                element: {
+                  paused: element.paused,
+                  volume: element.volume,
+                  muted: element.muted,
+                },
+                playedSeconds: best.playedSeconds,
+              }),
+            )
+          }
+        }
+
+        // Une première mesure immédiate : sans elle, une session très courte
+        // n'aurait aucun relevé.
+        void sample()
+        const sampleTimer = setInterval(() => void sample(), 400)
+        timersRef.current.push({ id: 'signal', handle: sampleTimer })
+
         // ── DÉVERROUILLAGE AUDIO, DANS LE GESTE ──────────────────────────────
         //
         // C'est ici que se jouait la cause du silence. `play()` n'est appelé
@@ -470,6 +559,41 @@ export function useVoicePreview({ accessToken } = {}) {
 
         pc.addTransceiver('audio', { direction: 'recvonly' })
 
+        /**
+         * ── LE CANAL D'ÉVÉNEMENTS DU FOURNISSEUR ──────────────────────────────
+         *
+         * Le mode conversation en ouvre un (`oai-events`) et c'est par lui qu'il
+         * apprend que la session a démarré et que le modèle parle. L'aperçu n'en
+         * avait aucun : il négociait donc une session à l'aveugle, sans jamais
+         * savoir si le fournisseur avait accepté, échoué, ou renoncé à parler.
+         *
+         * On n'en garde que des CATÉGORIES et des COMPTEURS : le contenu d'un
+         * événement ne quitte jamais le navigateur et n'est jamais journalisé.
+         */
+        const evenementsVus = []
+        let canal = null
+        try {
+          canal = pc.createDataChannel('oai-events')
+          canal.addEventListener('message', (message) => {
+            let type = null
+            try {
+              const charge = JSON.parse(message.data)
+              type = typeof charge?.type === 'string' ? charge.type : null
+            } catch {
+              return
+            }
+            if (!type) return
+            evenementsVus.push(type)
+            if (mountedRef.current) setProviderEvents(classifyProviderEvents(evenementsVus))
+            if (type === 'error') lastStageRef.current = 'provider_error'
+          })
+          canal.addEventListener('open', () => {
+            lastStageRef.current = 'events_open'
+          })
+        } catch {
+          /* sans canal, l'aperçu reste possible : on perd seulement la visibilité */
+        }
+
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
 
@@ -536,6 +660,12 @@ export function useVoicePreview({ accessToken } = {}) {
           }
         }
         cancelSilenceRef.current = cancelSilenceGuard
+        // Le sondage s'arrête avec la session : une boucle qui survit à un
+        // `pc.close()` interroge un objet mort et fait lever `getStats()`.
+        stopSignalRef.current = () => {
+          closed = true
+          clearInterval(sampleTimer)
+        }
         silenceTimer = setTimeout(() => {
           silenceTimer = null
           abandon(
@@ -620,7 +750,21 @@ export function useVoicePreview({ accessToken } = {}) {
   // personnelle ne peut y transiter : c'est une étiquette, pas un journal.
   const lastStage = () => lastStageRef.current
 
-  return { play, stop, playingId, loadingId, error, errorCode, supported, hasRecording, lastStage }
+  return {
+    play,
+    stop,
+    playingId,
+    loadingId,
+    error,
+    errorCode,
+    supported,
+    hasRecording,
+    lastStage,
+    // Mesure réelle : { connection, track, data, signal, playback, highest }.
+    signal,
+    // Ce que le fournisseur a dit : { total, started, speaking, errors, closed }.
+    providerEvents,
+  }
 }
 
 export default useVoicePreview
