@@ -85,12 +85,18 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
     }
   }
 
-  // Une formule sans voix n'affiche pas le bouton : le serveur refuserait de
-  // toute façon avant tout appel au fournisseur, et un bouton qui ne peut que
-  // produire un refus est un mensonge à l'utilisateur. `null` (limite encore
-  // inconnue) laisse le bouton en place — on ne masque que sur un zéro avéré.
+  // Une formule sans voix GARDE le bouton, mais inactif.
+  //
+  // Le masquer faisait disparaître l'option sans explication : l'utilisateur ne
+  // pouvait pas savoir que sa formule n'inclut pas la voix, ni qu'une formule
+  // supérieure la débloque. Désactiver ne change rien côté API — le serveur
+  // refusait déjà avant tout appel au fournisseur — c'est uniquement l'interface
+  // qui cesse de mentir par omission.
+  //
+  // `null` = limite encore inconnue (réponse en vol, ou compte sans jeton) : on
+  // laisse alors le bouton dans son état par défaut, et le serveur tranche.
   const noVoiceAllowance = voiceMinutesPerDay === 0
-  if (!enabled || noVoiceAllowance) return null
+  if (!enabled) return null
 
   const live = status === 'live'
   const connecting = status === 'connecting'
@@ -105,9 +111,20 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
             type="button"
             className="composer-icon-button"
             onClick={() => start()}
-            disabled={disabled || !supported}
-            aria-label="Démarrer une conversation vocale"
-            title={supported ? 'Parler à VEYVRO' : 'Non pris en charge par ce navigateur'}
+            disabled={disabled || !supported || noVoiceAllowance}
+            aria-label={
+              noVoiceAllowance
+                ? "Conversation vocale indisponible : votre formule n'inclut pas de minutes vocales"
+                : 'Démarrer une conversation vocale'
+            }
+            aria-describedby={noVoiceAllowance ? 'voice-live-allowance' : undefined}
+            title={
+              noVoiceAllowance
+                ? "Votre formule n'inclut pas de minutes vocales"
+                : supported
+                  ? 'Parler à VEYVRO'
+                  : 'Non pris en charge par ce navigateur'
+            }
           >
             <MicIcon size={19} />
           </button>
@@ -147,6 +164,17 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
           Voix
         </button>
       </div>
+
+      {/*
+        L'explication est écrite à côté du bouton, pas seulement dans un `title` :
+        une infobulle n'existe pas au tactile et n'est pas annoncée de façon
+        fiable par les lecteurs d'écran.
+      */}
+      {noVoiceAllowance && !live && !connecting ? (
+        <p className="voice-live-hint" id="voice-live-allowance" role="status">
+          La conversation vocale n'est pas incluse dans votre formule.
+        </p>
+      ) : null}
 
       {(error || unsupported) && (
         <p className="voice-live-error" role="alert">
