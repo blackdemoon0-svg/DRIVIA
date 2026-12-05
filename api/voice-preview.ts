@@ -57,7 +57,7 @@
  */
 
 import { authorizeRequest, IdentityUnavailableError, readAccessEnv } from "../server/access.js";
-import { consumePreviewCredit } from "../server/previewLimit.js";
+import { consumePreviewCredit, refundPreviewCredit } from "../server/previewLimit.js";
 import { claimPreview, retryAfterSeconds } from "../server/previewStore.js";
 import { DEFAULT_VOICE_ID, resolveVoice } from "../server/ai/voiceCatalog.js";
 import { buildPreviewSessionConfig } from "./_previewConfig.js";
@@ -197,8 +197,25 @@ export default async function handler(request: PreviewRequest, response: Preview
   const store = await claimPreview(accessEnv, access.userId);
   if (!store.ok) {
     if (store.reason === "store_unavailable") {
+      // ── Aucune session n'a été ouverte : le crédit est rendu ────────────
+      // Sans ce remboursement, chaque clic sur une voix débitait 1 des 40
+      // crédits pour un aperçu qui n'a jamais existé. Le compteur ne
+      // redescendait jamais, et l'utilisateur finissait par recevoir
+      // « vos 40 aperçus du jour sont utilisés » après quelques essais
+      // infructueux — un message qui désigne la mauvaise cause.
+      refundPreviewCredit(access.userId);
+      // La trace dit OÙ ça bloque : le compteur partagé, pas l'audio.
+      response.setHeader?.("X-Voice-Stage", "preview_store");
       return response.status(503).json({
         code: "limiter_unavailable",
+        stage: "preview_store",
+        // Sans cette information, ce message ne se distingue pas d'une panne
+        // audio : le diagnostic audio et les journaux seuls le révélaient.
+        // `detail` ne contient qu'un statut HTTP ou une description figée
+        // (`preview_claim answered 404`, `timed out`…) : jamais le corps, jamais
+        // une clé, jamais une URL. Il ne sert qu'à distinguer « table absente »
+        // d'une panne réseau — la seule information qui manquait.
+        detail: store.detail,
         error:
           "Impossible de vérifier votre solde d'aperçus pour le moment. / The preview budget cannot be checked right now. Please retry shortly.",
       });

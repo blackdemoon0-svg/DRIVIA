@@ -40,6 +40,7 @@
     "test:provider-rejection": "tsx scripts/diag/provider-rejection.test.mjs",
     "test:sdp-offer": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/sdp-offer.test.mjs",
     "test:sdp-transmission": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/sdp-transmission.test.mjs",
+    "test:preview-credit": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-credit.test.mjs",
     "ai:models": "tsx scripts/ai-model-check.mjs",
     "test:plan-change": "tsx scripts/paddle-plan-change.test.mjs",
     "test:activation": "tsx scripts/paddle-activation.test.mjs"

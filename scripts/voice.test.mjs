@@ -409,7 +409,11 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
     assert.match(route, /limiter_unavailable/, "un compteur indisponible a son propre code");
     assert.match(
       route,
-      /reason === "store_unavailable"[\s\S]{0,220}status\(503\)/,
+      // 220 → 900 : le bloc entre la détection et le refus s'est enrichi d'un
+      // commentaire et du remboursement du crédit. La propriété vérifiée est
+      // inchangée — le 503 doit précéder tout appel fournisseur — seule la
+      // distance textuelle entre les deux augmente.
+      /reason === "store_unavailable"[\s\S]{0,900}status\(503\)/,
       "un compteur indisponible répond 503 avant l'appel fournisseur",
     );
     pass("aperçus : compteur indisponible → 503 fail-closed, jamais d'appel OpenAI");
@@ -434,12 +438,36 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
     assert.ok(!/SUPABASE_SERVICE_ROLE_KEY/.test(route), "la route ne manipule pas la clé directement");
     pass("aperçus : la clé service role reste dans server/previewStore.ts");
 
-    // ── Une erreur fournisseur ne rembourse pas le crédit ───────────────────
+    // ── Une erreur FOURNISSEUR ne rembourse pas le crédit ───────────────────
     // Le crédit est pris AVANT l'appel : un 502/504 ne le rend pas. C'est ce qui
     // empêche un client de rejouer indéfiniment une requête qui échoue tard.
+    //
+    // ── MAIS un refus AVANT l'appel n'a rien coûté ─────────────────────────
+    // Cette assertion interdisait tout remboursement, indistinctement. Elle
+    // avait raison sur le premier cas et tort sur le second : quand le compteur
+    // partagé est illisible, AUCUNE session n'est ouverte, donc aucun crédit ne
+    // doit être payé. Sans remboursement, chaque clic sur une voix consommait
+    // 1 des 40 crédits pour un aperçu qui n'a jamais existé.
+    //
+    // La règle est donc désormais SPÉCIFIQUE : le remboursement n'est autorisé
+    // QUE dans la branche `store_unavailable`, et nulle part ailleurs.
     assert.ok(
-      !/refundPreview|renderPreviewCredit|claimRelease/.test(route),
-      "aucun remboursement de crédit après un échec fournisseur",
+      !/renderPreviewCredit|claimRelease/.test(route),
+      "aucun mécanisme de remboursement générique après un échec fournisseur",
+    );
+    const refundSites = [...route.matchAll(/refundPreviewCredit\(/g)].map((m) => m.index);
+    assert.equal(refundSites.length, 1, "le remboursement n'existe qu'en un seul endroit");
+    const storeBranch = route.indexOf('reason === "store_unavailable"');
+    const providerCall = route.indexOf("/live/sessions");
+    assert.ok(
+      refundSites[0] > storeBranch && refundSites[0] < providerCall,
+      "le remboursement est DANS la branche store_unavailable, avant tout appel",
+    );
+    // Et aucun remboursement dans le bloc de l'appel fournisseur.
+    const catchAfterProvider = route.slice(providerCall);
+    assert.ok(
+      !/refundPreviewCredit\(/.test(catchAfterProvider),
+      "un échec fournisseur ne rembourse JAMAIS le crédit",
     );
     assert.ok(
       !/previewsLeft: credit\.remaining/.test(route),

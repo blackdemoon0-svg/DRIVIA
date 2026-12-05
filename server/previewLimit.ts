@@ -129,6 +129,40 @@ export function consumePreviewCredit(
 }
 
 /**
+ * Rendre un crédit consommé qui n'a ouvert aucune session.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  LE DÉFAUT QUE CETTE FONCTION FERME
+ * ─────────────────────────────────────────────────────────────────────────────
+ * La route consomme ce bucket AVANT de consulter le compteur partagé. Quand
+ * celui-ci répond `store_unavailable` (table absente, base injoignable), la
+ * route refuse en 503 — donc AUCUNE session n'est ouverte, et l'utilisateur ne
+ * reçoit rien. Le crédit était pourtant déjà débité, définitivement.
+ *
+ * Conséquence mesurée en pratique : sur un déploiement où `preview_usage`
+ * manque, chaque clic sur une voix consommait 1 des 40 crédits, et le compteur
+ * ne redescendait jamais. Après quelques essais infructueux, l'utilisateur
+ * finissait par recevoir `429 preview_daily_limit` — un message qui l'accuse
+ * d'avoir épuisé un budget alors qu'il n'a jamais rien entendu, et qui envoie
+ * le diagnostic complètement ailleurs.
+ *
+ * Un crédit ne doit être payé que si un aperçu a réellement été tenté auprès du
+ * fournisseur. Cette fonction rend uniquement le crédit de la requête en cours,
+ * sur le même compte et la même fenêtre, et ne peut pas le faire passer sous 0.
+ * Elle ne touche ni au plafond, ni à la durée de la fenêtre.
+ */
+export function refundPreviewCredit(userId: string, nowMs = Date.now()): { refunded: boolean } {
+  const key = quotaKey(userId);
+  const bucket = buckets.get(key);
+  if (!bucket) return { refunded: false };
+  // Fenêtre expirée : le compteur a déjà été remis à zéro, rien à rendre.
+  if (nowMs - bucket.windowStartedAt >= PREVIEW_WINDOW_MS) return { refunded: false };
+  if (bucket.count <= 0) return { refunded: false };
+  bucket.count -= 1;
+  return { refunded: true };
+}
+
+/**
  * How many credits an account has left, WITHOUT consuming one.
  *
  * Used only to answer a `OPTIONS`/diagnostic read; the route itself consumes.
