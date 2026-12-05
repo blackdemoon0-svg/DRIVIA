@@ -197,15 +197,22 @@ export const LIVE_DELEGATION_MODEL = "gpt-6-luna";
 export const LIVE_DELEGATION_EFFORT: ReasoningEffort = "low";
 
 /**
- * Model used to transcribe the user's speech into the session.
+ * Transcription de l'appelant : PLUS DE CONSTANTE DE MODÈLE, VOLONTAIREMENT.
  *
- * This is not decoration: `conversation.item.input_audio_transcription.completed`
- * is what lets the server know what the user said. Without it, the conversation
- * memory that survives a voice change could only contain the assistant's turns.
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  POURQUOI ELLE A ÉTÉ RETIRÉE
+ * ─────────────────────────────────────────────────────────────────────────────
+ * Elle valait `whisper-1` et alimentait `audio.input.transcription` — un champ de
+ * la Realtime API. Le schéma de session GPT-Live (`MediaSessionConfig`, POST
+ * /v1/live/sessions) n'expose que `audio.output` : envoyer `audio.input` faisait
+ * répondre **400** au fournisseur, et le client affichait « La demande de
+ * session vocale est invalide ».
  *
- * `whisper-1` is the transcription model documented for Live audio input.
+ * GPT-Live transcrit nativement l'appelant et diffuse deux flux distincts,
+ * `session.input_transcript.delta` / `session.output_transcript.delta`. Aucun
+ * modèle de transcription n'est donc à choisir : laisser cette constante
+ * permettrait de réintroduire le champ fautif sans s'en apercevoir.
  */
-export const LIVE_TRANSCRIPTION_MODEL = "whisper-1";
 
 /**
  * Hard platform limit documented for a Live session: 60 minutes.

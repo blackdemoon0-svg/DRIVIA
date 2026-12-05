@@ -63,13 +63,22 @@ export function microphoneErrorMessage(error) {
  * de l'utilisateur (sa parole, transcrite) et celle de l'assistant. Les
  * fragments de streaming sont ignorés — voir `MAX_VOICE_MEMORY_MESSAGES`.
  */
-function transcriptRole(payload) {
+export function transcriptRole(payload) {
+  const type = typeof payload?.type === 'string' ? payload.type : ''
+  // ── GPT-Live ────────────────────────────────────────────────────────────────
+  // GPT-Live n'a pas de `conversation.item…` : il émet deux flux distincts, et
+  // le nom du flux EST le locuteur. `session.input_transcript.*` est l'appelant,
+  // `session.output_transcript.*` l'assistant. Sans cette reconnaissance, une
+  // transcription d'utilisateur pouvait être enregistrée comme un tour VEYVRO.
+  if (type.startsWith('session.input_transcript.')) return 'user'
+  if (type.startsWith('session.output_transcript.')) return 'assistant'
+  // ── Realtime (conservé pour compatibilité de forme) ─────────────────────────
   if (typeof payload?.role === 'string') {
     if (payload.role === 'user' || payload.role === 'assistant') return payload.role
   }
-  if (payload?.type === 'conversation.item.input_audio_transcription.completed') return 'user'
-  if (payload?.type === 'response.audio_transcript.done') return 'assistant'
-  if (payload?.type === 'response.text.done') return 'assistant'
+  if (type === 'conversation.item.input_audio_transcription.completed') return 'user'
+  if (type === 'response.audio_transcript.done') return 'assistant'
+  if (type === 'response.text.done') return 'assistant'
   return null
 }
 
@@ -391,7 +400,11 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
           }
           const delta = payload?.delta ?? payload?.transcript ?? null
           if (payload.type.endsWith('.delta') && typeof delta === 'string' && delta) {
-            setTranscript((prev) => [...prev.slice(-40), { role: 'assistant', text: delta }])
+            // Le locuteur vient du type d'événement, jamais d'une valeur par
+            // défaut : afficher la parole de l'utilisateur comme celle de
+            // l'assistant donne un fil faux, et une mémoire fausse.
+            const speaker = transcriptRole(payload) ?? 'assistant'
+            setTranscript((prev) => [...prev.slice(-40), { role: speaker, text: delta }])
           }
 
           // Mémoire de session : on ne garde que du texte final, jamais des

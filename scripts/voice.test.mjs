@@ -2393,18 +2393,25 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
   );
   pass("sécurité : le client ne peut imposer ni modèle, ni consignes, ni délégation");
 
-  // La transcription de la parole utilisateur est demandée explicitement :
-  // sans elle, la mémoire vocale ne contiendrait que les réponses de VEYVRO.
+  // ── La transcription n'est PAS un champ de session ─────────────────────────
+  //
+  // Ce test affirmait l'inverse : il exigeait `audio.input.transcription` dans
+  // la config envoyée. C'était un champ de la Realtime API, absent du schéma
+  // GPT-Live, et le fournisseur répondait 400. Le garde-fou est donc INVERSE :
+  // la config ne doit pas le contenir.
+  //
+  // La transcription de l'appelant existe quand même nativement dans GPT-Live
+  // (`session.input_transcript.*`) : rien n'est perdu.
   const configSource = readFileSync(new URL("../api/_liveConfig.ts", import.meta.url), "utf8");
   assert.ok(
-    /input:\s*{\s*transcription:\s*{\s*model:/.test(configSource),
-    "la session demande la transcription de l'entrée audio",
+    !/input:\s*{\s*transcription:/.test(configSource),
+    "la session n'envoie pas audio.input.transcription (champ Realtime, refusé par GPT-Live)",
   );
   assert.ok(
-    /LIVE_TRANSCRIPTION_MODEL/.test(configSource),
-    "le modèle de transcription vient du catalogue, pas d'une chaîne en dur",
+    !/audio:\s*{\s*\n?\s*output:[^}]*input:/.test(configSource),
+    "audio ne contient que output",
   );
-  pass("contexte : la transcription de la parole utilisateur est demandée par la session");
+  pass("contexte : aucune config de transcription inventée (GPT-Live transcrit nativement)");
 
   // Le changement de voix ferme ET règle l'ancienne session avant d'en ouvrir
   // une nouvelle. L'ordre est vérifiable dans le code : `restartWithVoice`

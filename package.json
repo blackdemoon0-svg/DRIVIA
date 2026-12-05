@@ -35,6 +35,8 @@
     "test:diag-errors": "tsx scripts/diag/error-surfacing.test.mjs",
     "test:diag-readiness": "tsx scripts/diag/voice-readiness.test.mjs",
     "test:diag-indicator": "tsx --import ./scripts/diag/register.mjs scripts/diag/readiness-indicator.test.mjs",
+    "test:live-schema": "tsx scripts/diag/live-schema.test.mjs",
+    "test:transcript-speaker": "tsx --import ./scripts/diag/register.mjs scripts/diag/transcript-speaker.test.mjs",
     "ai:models": "tsx scripts/ai-model-check.mjs",
     "test:plan-change": "tsx scripts/paddle-plan-change.test.mjs",
     "test:activation": "tsx scripts/paddle-activation.test.mjs"

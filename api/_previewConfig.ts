@@ -22,8 +22,15 @@ export type PreviewSessionConfig = {
   model: string;
   instructions: string;
   audio: { output: { voice: string } };
-  /** No delegation: a preview must not be able to reach any tool or model. */
-  max_response_output_tokens?: number;
+  /**
+   * No delegation, and NO output-token cap.
+   *
+   * `max_response_output_tokens` existed only in the Realtime API. The GPT-Live
+   * session schema (`MediaSessionConfig`) has no such field: it would be rejected
+   * with HTTP 400, which the client shows as "the voice preview could not be
+   * played". Brevity is already enforced by the instructions below, which ask for
+   * exactly one sentence and then stop.
+   */
 };
 
 /**
@@ -63,10 +70,9 @@ export function buildPreviewSessionConfig(voice: LiveVoice): PreviewSessionConfi
       "Do not add words, do not greet, do not ask questions, do not describe yourself.",
       `Sentence: ${sentence}`,
     ].join(" "),
+    // One sentence only: the instructions above already stop the model, and the
+    // session schema offers no per-response token cap to enforce it here.
     audio: { output: { voice: voice.id } },
-    // About one sentence. Prevents a chatty model from turning a sample into a
-    // monologue that the client then has to cut mid-word.
-    max_response_output_tokens: 60,
   };
 }
 
