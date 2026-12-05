@@ -1354,13 +1354,22 @@ function decouvertePlan() {
     assert.equal(calls.live.length, 1, "le fournisseur est appelé une fois");
     const sent = calls.live[0];
     assert.equal(sent.body.transport.type, "webrtc");
+    // ── BYTE POUR BYTE, CRLF final compris ────────────────────────────────
+    // L'assertion précédente comparait à `OFFER_SDP.trim()` : elle rognait des
+    // deux côtés et passait donc même quand le serveur amputait le SDP de sa
+    // terminaison — la cause exacte du `unmarshal SDP: EOF` du fournisseur.
     assert.equal(
       sent.body.transport.sdp,
-      OFFER_SDP.trim(),
-      "le SDP transmis est identique à celui reçu, aux blancs de bord près",
+      OFFER_SDP,
+      "le SDP transmis est identique OCTET POUR OCTET à celui reçu",
     );
     assert.ok(
-      sent.body.transport.sdp.length === OFFER_SDP.trim().length,
+      sent.body.transport.sdp.endsWith("\r\n"),
+      "le CRLF final est conservé jusqu'au fournisseur",
+    );
+    assert.equal(
+      sent.body.transport.sdp.length,
+      OFFER_SDP.length,
       "aucune troncature entre la réception et l'envoi",
     );
     pass("/api/voice-session : offre valide transmise telle quelle, sans troncature");
@@ -1397,7 +1406,9 @@ function decouvertePlan() {
     assert.equal(sent.body.session.audio.output.voice, "marin");
     assert.equal(sent.body.transport.type, "webrtc");
     // L'offre est transmise telle quelle, à l'espace de fin près.
-    assert.equal(sent.body.transport.sdp, OFFER_SDP.trim(), "l'offre du navigateur est transmise telle quelle");
+    // Byte pour byte : comparer à `OFFER_SDP.trim()` masquait la perte du CRLF.
+    assert.equal(sent.body.transport.sdp, OFFER_SDP, "l'offre du navigateur est transmise telle quelle");
+    assert.ok(sent.body.transport.sdp.endsWith("\r\n"), "la terminaison CRLF survit jusqu'au fournisseur");
     assert.equal(sent.headers.Authorization, "Bearer sk-test-provider-key", "la clé est utilisée côté serveur");
     assert.ok(!JSON.stringify(out.body).includes("sk-test"), "la réponse ne contient jamais la clé");
     assert.ok(!JSON.stringify(out.body).includes("VEYVRO_SYSTEM_PROMPT"));

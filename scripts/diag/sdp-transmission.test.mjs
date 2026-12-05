@@ -93,7 +93,8 @@ console.log("\n─── 2. Sonde : longueurs et types, jamais de contenu ──
   const probe = probeSdp(SDP_NAVIGATEUR);
   check("présent", probe.present === true);
   check("type consigné", probe.type === "string");
-  check("longueur exacte", probe.length === SDP_NAVIGATEUR.trim().length, `${probe.length}`);
+  // Longueur des OCTETS, terminaison comprise : rogner ici masquerait le défaut.
+  check("longueur exacte (CRLF final compris)", probe.length === SDP_NAVIGATEUR.length, `${probe.length} / ${SDP_NAVIGATEUR.length}`);
   const dump = JSON.stringify(probe);
   check("aucune adresse IP dans la sonde", !dump.includes("192.168"));
   check("aucun candidat dans la sonde", !dump.includes("candidate:"));
@@ -289,6 +290,15 @@ console.log("\n─── 5. Le corps POST /v1/live/sessions, relu ───");
     `${probeSdp(reparsed.transport.sdp).length} / ${probeSdp(bodyEnvoye.sdp).length}`,
   );
   check(
+    "le CRLF final survit jusqu'au corps fournisseur",
+    reparsed.transport.sdp.endsWith("\r\n"),
+    JSON.stringify(reparsed.transport.sdp.slice(-4)),
+  );
+  check(
+    "la dernière ligne du SDP n'est pas amputée",
+    reparsed.transport.sdp.trimEnd().endsWith("a=end-of-candidates"),
+  );
+  check(
     "les trois longueurs sont ÉGALES",
     probeSdp(reparsed.transport.sdp).length === probeSdp(bodyEnvoye.sdp).length &&
       probeSdp(bodyEnvoye.sdp).length === browserLength,
@@ -297,7 +307,12 @@ console.log("\n─── 5. Le corps POST /v1/live/sessions, relu ───");
   check("le SDP n'a pas été remplacé par une chaîne vide", reparsed.transport.sdp.length > 0);
   check("le SDP n'a pas été altéré", reparsed.transport.sdp === bodyEnvoye.sdp);
   check("les fins de ligne CRLF survivent à la sérialisation", serialized.includes("\\r\\n"));
-  check("le corps n'est pas tronqué", reparsed.transport.sdp.trim().length === browserLength);
+  // Le corps n'est pas tronqué : la longueur brute est celle du navigateur.
+  check(
+    "le corps n'est pas tronqué",
+    reparsed.transport.sdp.length === browserLength,
+    `${reparsed.transport.sdp.length} / ${browserLength}`,
+  );
 
   // Le garde-fou doit refuser de produire un corps au SDP vide.
   let refused = null;
@@ -424,11 +439,59 @@ console.log("\n─── 9. Le chemin 400 est couvert là où l'authentification
   );
   check(
     "il vérifie que l'offre du navigateur est transmise telle quelle",
-    src.includes('sent.body.transport.sdp, OFFER_SDP.trim()'),
+    src.includes('sent.body.transport.sdp, OFFER_SDP,'),
   );
   check(
     "et que l'aperçu passe par le même chemin",
     src.includes("voicePreviewHandler("),
+  );
+}
+
+// ── 10. RÉGRESSION : le CRLF final survit à TOUTE la chaîne ────────────────
+console.log("\n─── 10. Régression : la terminaison du SDP n'est jamais retirée ───");
+{
+  // Ce bloc échoue si `.trim()` revient quelque part sur le chemin du SDP.
+  // C'est la cause exacte du refus du fournisseur, vérifiée indépendamment sur
+  // plusieurs projets publics : un SDP amputé de son CRLF final produit
+  // `Failed to parse offer: failed to unmarshal SDP: EOF`.
+  const { checkOfferSdp } = await import("../../server/webrtc/sdp.ts");
+  const { serializeLiveSessionBody } = await import("../../api/voice-session.ts");
+
+  const offre = SDP_NAVIGATEUR; // terminée par CRLF, comme Chrome en produit
+  check("l'offre de référence se termine par CRLF", offre.endsWith("\r\n"), JSON.stringify(offre.slice(-4)));
+
+  // Étape serveur : validation.
+  const valide = checkOfferSdp(offre);
+  check("la validation accepte l'offre", valide.ok === true);
+  check(
+    "la validation ne retire AUCUN octet",
+    valide.ok && valide.sdp === offre,
+    valide.ok ? `${valide.sdp.length} / ${offre.length}` : "",
+  );
+  check("le CRLF final sort de la validation", valide.ok && valide.sdp.endsWith("\r\n"));
+
+  // Étape fournisseur : sérialisation.
+  const corps = serializeLiveSessionBody({ model: "gpt-live-1" }, [], valide.sdp);
+  const envoye = JSON.parse(corps).transport.sdp;
+  check("le CRLF final survit à JSON.stringify", envoye.endsWith("\r\n"), JSON.stringify(envoye.slice(-4)));
+  check("aucun octet perdu entre validation et fournisseur", envoye === offre);
+  check(
+    "la longueur est identique de bout en bout",
+    envoye.length === offre.length && valide.sdp.length === offre.length,
+    `${envoye.length} = ${valide.sdp.length} = ${offre.length}`,
+  );
+
+  // Le contre-exemple : c'est ce que produisait l'ancien code.
+  const ampute = offre.trim();
+  check(
+    "le contre-exemple est bien amputé (l'ancien comportement)",
+    !ampute.endsWith("\n") && ampute.length === offre.length - 2,
+    `${ampute.length} caractères, finit par ${JSON.stringify(ampute.slice(-4))}`,
+  );
+  check(
+    "et un tel SDP ne se termine plus par un saut de ligne : c'est le « EOF » du fournisseur",
+    !/[\r\n]$/.test(ampute),
+    JSON.stringify(ampute.slice(-6)),
   );
 }
 

@@ -138,15 +138,37 @@ console.log("\n─── 2 bis. Valider ne transforme pas ───");
   const ok = checkOfferSdp(SDP_COMPLET);
   check("les CRLF sont préservés", ok.ok && ok.sdp.includes("\r\n"));
   check("aucun passage silencieux en LF seul", ok.ok && !/(?<!\r)\n/.test(ok.sdp));
-  check("le SDP rendu est identique à celui reçu", ok.ok && ok.sdp === SDP_COMPLET.trim());
+
+  // ── L'ASSERTION QUI COMPTE ────────────────────────────────────────────────
+  //
+  // Auparavant : `ok.sdp === SDP_COMPLET.trim()`. Cette comparaison passait
+  // AUSSI BIEN avec le bug qu'après sa correction, puisqu'elle rognait des deux
+  // côtés — elle ne pouvait donc pas voir que `.trim()` emportait le CRLF final
+  // du SDP, seule cause du `unmarshal SDP: EOF` du fournisseur.
+  //
+  // Elle est remplacée par une comparaison BYTE POUR BYTE.
+  check("le SDP rendu est identique OCTET POUR OCTET", ok.ok && ok.sdp === SDP_COMPLET);
+  check(
+    "le CRLF final est CONSERVÉ",
+    ok.ok && ok.sdp.endsWith("\r\n"),
+    JSON.stringify(ok.ok ? ok.sdp.slice(-4) : ""),
+  );
+  check(
+    "la longueur transmise est celle du navigateur",
+    ok.ok && ok.sdp.length === SDP_COMPLET.length,
+    `${ok.ok ? ok.sdp.length : 0} / ${SDP_COMPLET.length}`,
+  );
   check(
     "aucune section perdue",
-    ok.ok && ok.sdp.split("\r\n").length === SDP_COMPLET.trim().split("\r\n").length,
+    ok.ok && ok.sdp.split("\r\n").length === SDP_COMPLET.split("\r\n").length,
   );
+
+  // Les blancs — même une ligne vide complète — font partie du flux : on ne les
+  // retire pas non plus, pour la même raison.
   const padded = `\r\n\r\n${SDP_COMPLET}\r\n\r\n`;
   check(
-    "seuls les blancs de bord sont retirés",
-    checkOfferSdp(padded).ok === true && checkOfferSdp(padded).sdp === SDP_COMPLET.trim(),
+    "aucun caractère n'est retiré, pas même les blancs de bord",
+    checkOfferSdp(padded).ok === true && checkOfferSdp(padded).sdp === padded,
   );
 }
 

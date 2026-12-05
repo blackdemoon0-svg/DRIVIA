@@ -340,7 +340,8 @@ export default async function handler(request: PreviewRequest, response: Preview
       | { transport?: { sdp?: unknown } }
       | null;
 
-    const answerSdp = typeof payload?.transport?.sdp === "string" ? payload.transport.sdp : "";
+    const answerSdp =
+      typeof payload?.transport?.sdp === "string" ? payload.transport.sdp : "";
     if (!answerSdp) {
       return response.status(502).json({
         code: "provider_error",

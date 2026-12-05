@@ -148,14 +148,28 @@ export function checkOfferSdp(raw: unknown): SdpCheck {
     return { ok: false, problem: "incomplete", description };
   }
 
-  // Le SDP est rendu TEL QUEL, aux espaces de bord près.
+  // ── LE SDP PART BYTE POUR BYTE ────────────────────────────────────────────
   //
-  // Auparavant cette ligne renvoyait `normalizeSdp(raw)`, qui convertit les fins
-  // de ligne en LF. La RFC 4566 impose CRLF, et le fournisseur reçoit ce champ
-  // textuellement : réécrire les fins de ligne d'une offre qu'on vient de
-  // déclarer valide, c'est prendre un risque qu'aucun contrôle ici ne justifie.
-  // Valider ne doit jamais transformer.
-  return { ok: true, sdp: raw.trim(), description };
+  // Cette ligne a coûté trois tours de diagnostic. Elle renvoyait `raw.trim()`,
+  // hérité du contrôle d'origine (`body.sdp.trim()`). Or un SDP est un flux de
+  // LIGNES : Chrome le termine par CRLF, et `trim()` retire précisément ces
+  // deux caractères. Le fournisseur reçoit alors une dernière ligne sans
+  // terminaison, lit jusqu'à la fin du tampon et échoue sur :
+  //
+  //     Failed to parse offer: failed to unmarshal SDP: EOF
+  //
+  // « EOF » ne veut pas dire « vide » — ce que j'avais supposé à tort, et qui
+  // m'a fait chercher un SDP vide là où il était seulement AMPUTÉ. Le message
+  // ne désignait pas un corps vide mais une fin de fichier atteinte au milieu
+  // d'une ligne.
+  //
+  // Rien ici ne doit toucher au contenu : ni les fins de ligne, ni les espaces
+  // de bord (deux SDP valides peuvent ne différer que par là). Seule la lecture
+  // pour validation passe par `normalizeSdp`, jamais la valeur transmise.
+  //
+  // Vérifié indépendamment sur plusieurs projets publics ayant rencontré la
+  // même panne : conserver le CRLF final est la condition nécessaire.
+  return { ok: true, sdp: raw, description };
 }
 
 /**

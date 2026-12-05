@@ -284,6 +284,8 @@ export function serializeLiveSessionBody(
     parsed = null;
   }
   const sent = typeof parsed?.transport?.sdp === "string" ? parsed.transport.sdp : "";
+  // `trim()` ne sert QU'À déceler le vide : la valeur comparée reste brute,
+  // sinon un SDP terminé par CRLF serait déclaré altéré.
   if (!sent.trim() || sent !== sdp) {
     // Une erreur interne, pas un refus utilisateur : elle doit être bruyante.
     throw new LivePayloadSerializationError(

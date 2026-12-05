@@ -81,8 +81,10 @@ export function probeSdp(value: unknown): SdpProbe {
   if (typeof value !== "string") {
     return { present: false, type: value === null ? "null" : typeof value, length: 0 };
   }
-  const trimmed = value.trim();
-  return { present: trimmed.length > 0, type: "string", length: trimmed.length };
+  // La longueur mesurée est celle des octets RÉELLEMENT transmis, terminaison
+  // comprise. Rapporter la longueur rognée masquerait justement la perte du
+  // CRLF final — la cause de `unmarshal SDP: EOF`.
+  return { present: value.trim().length > 0, type: "string", length: value.length };
 }
 
 /** Une étape de la négociation. Ce sont les seules valeurs possibles. */

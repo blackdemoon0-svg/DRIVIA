@@ -220,7 +220,9 @@ export async function startPreview({ accessToken, voiceId = 'brise', onStage = (
     const sentSdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
     observations.trace = observations.trace ?? null;
     observations.ice = ice;
-    observations.sdpLength = typeof sentSdp === 'string' ? sentSdp.trim().length : 0;
+    // Longueur des octets transmis, terminaison CRLF comprise : la rogner
+    // masquerait précisément la perte du CRLF final.
+    observations.sdpLength = typeof sentSdp === 'string' ? sentSdp.length : 0;
 
     const controller = new AbortController();
     const guard = setTimeout(() => controller.abort(), NEGOTIATION_TIMEOUT_MS);
