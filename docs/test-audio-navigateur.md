@@ -1,202 +1,261 @@
 # Test audio réel — protocole navigateur
 
-> Ce protocole ne peut pas être exécuté depuis le sandbox de développement.
-> Voir §1 pour la raison exacte, vérifiée. Il doit être exécuté par une personne,
-> dans un vrai navigateur, avec une vraie clé OpenAI.
+> **Version 2.** La version 1 de ce document proposait des vérifications qui ne
+> pouvaient pas fonctionner : le hook crée ses lecteurs avec `new Audio()` et ne
+> les ajoute **jamais** au DOM (`src/lib/useVoicePreview.js` l.150 et l.232).
+> La version 1 les cherchait par un sélecteur d'attribut qui ne correspond à
+> **aucun** élément : un test bâti dessus aurait affiché « OK » ou planté sans
+> rien prouver. Les vérifications ci-dessous passent par les journaux réseau et
+> par une sonde posée **avant le premier clic**.
 
 ---
 
-## 1. Pourquoi ce test n'a pas pu être automatisé ici
+## 0. Pourquoi ce test ne peut pas être automatisé ici
 
-Trois obstacles, tous vérifiés :
+Vérifié dans l'environnement de développement, pas supposé :
 
-| Obstacle | Vérification | Conséquence |
+| Manque | Mesure | Conséquence |
 |---|---|---|
-| Aucune clé fournisseur | `VEYVRO_AI_API_KEY`, `OPENAI_API_KEY` : **absentes** de l'environnement | Aucune session GPT-Live réelle n'est ouvrable |
-| Aucun binaire de navigateur | `chromium`, `firefox`, `playwright` : **absents** ; CDN `cdn.playwright.dev` → **bloqué** ; `storage.googleapis.com` → **bloqué** | Pas de moteur WebRTC réel |
-| Pas de bibliothèques système | `@sparticuz/chromium` s'installe (75 M) mais échoue au lancement : `libnspr4.so`, `libnss3.so`, `libnssutil3.so` **manquantes** ; `apt` → dépôts **inaccessibles** | Le binaire ne démarre pas (exit 127) |
+| Clé fournisseur | `VEYVRO_AI_API_KEY`, `OPENAI_API_KEY` : **absentes** | aucune session GPT-Live ouvrable |
+| Accès à OpenAI | `https://api.openai.com` → **HTTP 000** | le sandbox ne peut joindre ni l'API ni Let's Encrypt |
+| Navigateur | `chromium`, `chrome`, `firefox` : **absents** | pas de moteur WebRTC |
+| Bibliothèques NSS | `libnspr4.so.0`, `libnss3.so`, `libnssutil3.so` : **absentes** | Chromium ne démarre pas (`exit 127`) |
+| Sources de binaire | `cdn.playwright.dev`, `googleapis`, `azureedge`, `deb.debian.org` → **HTTP 000** ; `apt` : « Unable to locate package libnss3 » | rien à installer |
+| **Sortie audio** | `/dev/snd` : **absent**, aucun `pulseaudio`/`pipewire` | **aucun son ne peut être produit ici, même si tout le reste marchait** |
+| Machine | `e2b.local`, machine distante | ce n'est pas le navigateur de l'utilisateur |
 
-Seul `registry.npmjs.org` est joignable. **Aucun test audio réel n'a donc été
-exécuté.** Rien dans ce document ne prétend le contraire.
+`gcc` et `github.com` sont disponibles, donc compiler NSS serait
+théoriquement possible — mais cela ne changerait rien : **sans carte son, le
+son n'a pas de destination**. « Entendre » est impossible dans cette
+environnement par construction, pas par accident de configuration.
+
+Ce n'est donc pas une réticence : c'est une impossibilité matérielle.
 
 ---
 
-## 2. Prérequis
+## 1. Prérequis
 
-- Un compte VEYVRO avec une formule **Plus** ou **Pro** (sinon `voice-reserve`
-  refuse avant tout appel — c'est le comportement attendu, pas un bug).
-- `VEYVRO_AI_API_KEY` valide dans l'environnement Vercel **Preview**.
-- Un navigateur de bureau : Chrome, Firefox ou Safari.
-- Un casque ou des haut-parleurs audibles.
+- Compte VEYVRO avec formule **Plus** ou **Pro** (sinon `voice-reserve` refuse
+  avant tout appel — comportement attendu).
+- `VEYVRO_AI_API_KEY` présente dans l'environnement **Preview** de Vercel.
+- Chrome, Edge ou Firefox à jour, sur un poste avec **haut-parleurs ou casque**.
+- Le déploiement Preview doit contenir le code de la PR #16.
 
 > Le Preview de `drivia` est sous **SSO** : ouvre-le depuis le tableau de bord
-> Vercel, connecté, sinon tu obtiens une erreur TLS.
+> Vercel, connecté, sinon erreur TLS.
 
 ---
 
-## 3. Ce qu'il faut observer, étape par étape
+## 2. Préparation de la mesure
 
-Ouvre la console du navigateur (F12 → Console) **avant** de commencer et laisse
-le panneau Réseau visible (filtre `Fetch/XHR`).
+### 2.1 Onglet Réseau
 
-### Étape 1 — Authentification
+Ouvre les DevTools (F12) → **Réseau**. Filtre sur `voice-preview`.
+Coche **Conserver le journal** (Preserve log).
 
-1. Connecte-toi.
-2. Ouvre le sélecteur de voix (« Voix » à côté de la barre de saisie).
+> Sans ce filtre, l'appel se noie parmi les ressources. C'est ce panneau qui
+> fournira les **preuves 4 et 5**, pas une impression auditive.
 
-**Attendu**
-- [ ] Le sélecteur s'ouvre, la liste des voix apparaît.
-- [ ] Réseau : `GET /api/voice-profiles` → **200**.
-- [ ] Console : aucune erreur.
+### 2.2 Point d'observation (à coller AVANT de cliquer sur ▶)
 
-**Échec typique** : `401 auth_required` → la session a expiré.
+Le hook crée ses lecteurs hors du DOM. On les observe donc à la source :
+
+```js
+// À coller dans la console AVANT tout clic. Purement passif : ne modifie rien.
+window.__audioProbe = { created: [], closed: 0, paused: 0 };
+(() => {
+  const Original = window.Audio;
+  window.Audio = function (...args) {
+    const el = new Original(...args);
+    window.__audioProbe.created.push(el);
+    return el;
+  };
+  window.Audio.prototype = Original.prototype;
+
+  // Le hook ne met jamais ses lecteurs en pause : `stop()` détache le flux.
+  // On observe donc aussi pause(), pour distinguer « arrêté » de « oublié ».
+  const origPause = Original.prototype.pause;
+  Original.prototype.pause = function () {
+    window.__audioProbe.paused = (window.__audioProbe.paused || 0) + 1;
+    return origPause.apply(this, arguments);
+  };
+
+  const OrigPC = window.RTCPeerConnection;
+  window.RTCPeerConnection = function (...args) {
+    const pc = new OrigPC(...args);
+    const close = pc.close.bind(pc);
+    pc.close = () => { window.__audioProbe.closed += 1; return close(); };
+    return pc;
+  };
+  window.RTCPeerConnection.prototype = OrigPC.prototype;
+
+  console.log('sonde posée');
+})();
+```
+
+**Vérifie que `sonde posée` s'affiche.** Si ce n'est pas le cas, le test
+d'audibilité ne pourra pas être mesuré — arrête-toi et signale-le.
 
 ---
 
-### Étape 2 — Ouverture d'une session GPT-Live
+## 3. Les cinq vérifications demandées
 
-1. Clique sur `▶` à côté de **Brise** (voix française).
+### ① La connexion GPT-Live fonctionne
+
+Clique sur `▶` à côté de **Brise**.
 
 **Attendu**
-- [ ] Le bouton passe à `…` (négociation en cours).
-- [ ] Réseau : `POST /api/voice-preview` → **200**, corps contenant `sdp`,
-      `sampleVoice: "brise"`, `maxSampleSeconds: 6`.
-- [ ] Aucun appel direct à `api.openai.com` depuis le navigateur
-      *(la clé reste serveur — si tu vois un appel direct, c'est un défaut grave)*.
+- [ ] Le bouton passe à `…`, puis à `■` en moins de 6 secondes.
+- [ ] Réseau : `POST /api/voice-preview` → **200**.
+- [ ] Réponse contient `sdp`, `sampleVoice: "brise"`, `previewsLeft`.
+- [ ] Console : **aucune** erreur `RTCPeerConnection`.
+- [ ] Réseau : **aucun** appel à `api.openai.com` depuis le navigateur
+      (la clé reste serveur — un appel direct serait un défaut grave).
+
+```js
+// État réel de la connexion
+window.__audioProbe.created.length          // nombre de lecteurs créés
+```
 
 **Échecs et leur sens**
 
-| Réponse | Cause | Action |
-|---|---|---|
-| `401 auth_required` | pas de jeton | se reconnecter |
-| `429 preview_rate_limited` | 40 aperçus/heure dépassés | attendre, `Retry-After` est dans les en-têtes |
-| `503 missing_api_key` | `VEYVRO_AI_API_KEY` absente côté serveur | config Vercel |
-| `502 provider_rejected` | clé refusée par OpenAI | vérifier la clé |
-| `504 timeout` | OpenAI trop lent | réessayer |
+| Réponse | Cause |
+|---|---|
+| `401 auth_required` | session expirée |
+| `429 preview_daily_limit` | 40 aperçus du jour épuisés |
+| `429 preview_rate_limited` | rideau mémoire de l'instance |
+| `503 limiter_unavailable` | **Supabase injoignable — fail-closed, attendu** |
+| `503 missing_api_key` | `VEYVRO_AI_API_KEY` absente |
+| `502 provider_rejected` | clé refusée par OpenAI |
 
----
+> `503 limiter_unavailable` signifie que la migration n'est pas encore
+> appliquée. C'est le comportement voulu, pas une panne de l'application.
 
-### Étape 3 — Réception du flux audio
-
-**Attendu**
-- [ ] Le bouton passe de `…` à `■` sous ~6 secondes.
-- [ ] Réseau (`ws` filtre) : le flux WebRTC s'établit.
-- [ ] Console : **aucune** erreur `RTCPeerConnection`.
-
----
-
-### Étape 4 — Lecture audible ⚠️ **le test décisif**
+### ② La voix est réellement entendue
 
 **Attendu**
-- [ ] Tu **entends** une phrase en français :
-      « Bonjour, je suis la voix que vous venez de choisir. »
-- [ ] La voix est **celle de Brise** (féminine, accent français) — pas un autre
-      timbre.
-- [ ] Le son dure environ 2 à 4 secondes.
-
-**Vérification objective** (Chrome) : onglet *Console*, colle
+- [ ] Tu **entends** une phrase en français, voix **féminine** (Brise).
+- [ ] Le son dure 2 à 4 secondes.
+- [ ] Ce n'est **pas** un autre timbre.
 
 ```js
-// Confirme qu'un flux audio est bien attaché et non muet
-document.querySelector('audio[aria-hidden="true"]')?.srcObject
-  ?.getAudioTracks().map(t => ({ kind: t.kind, enabled: t.enabled, muted: t.muted, state: t.readyState }))
+// La piste reçue joue-t-elle vraiment ?
+const el = window.__audioProbe.created[0];
+el.srcObject
+  ? el.srcObject.getAudioTracks().map(t => ({
+      kind: t.kind, muted: t.muted, state: t.readyState, enabled: t.enabled,
+    }))
+  : 'AUCUN FLUX ATTACHÉ';
 ```
 
-**Attendu** : un tableau avec `{ kind: "audio", muted: false, state: "live" }`.
+**Attendu** : `[{ kind: "audio", muted: false, state: "live", enabled: true }]`.
 
-> Si `muted: true` ou `state: "ended"` : le son n'arrive pas, même si l'interface
-> prétend le contraire.
+> `srcObject` et `paused` sont des propriétés **d'instance**, pas de prototype :
+> c'est pour cela qu'on lit l'élément lui-même et qu'on ne peut pas les
+> instrumenter comme `close()`.
 
----
+> Si `muted: true`, `state: "ended"` ou `paused: true` : **le son n'arrive pas**,
+> quoi que l'interface affiche.
 
-### Étape 5 — Arrêt
+### ③ La lecture démarre dès le premier clic
 
-1. Clique sur `■`.
+C'est le défaut corrigé en `2cf6ec4`. Vérification :
 
-**Attendu**
-- [ ] Le son s'arrête **immédiatement**.
-- [ ] Le bouton revient à `▶`, avec une **pastille** à côté (échantillon en cache).
-- [ ] Réseau : **aucun** nouvel appel `POST /api/voice-preview`.
-- [ ] Console : `RTCPeerConnection` fermée (onglet *Réseau → ws*, la connexion
-      se termine).
-
-**Vérification objective**
+1. Écoute Brise jusqu'au bout (le son s'arrête seul au bout de ~6 s).
+2. **Regarde le bouton** : il doit afficher `▶` avec une **pastille**, jamais `■`.
+3. Clique **une seule fois**. Le son doit partir **immédiatement** (< 200 ms).
 
 ```js
-// Aucun flux ne doit rester attaché après l'arrêt
-document.querySelector('audio[aria-hidden="true"]')?.srcObject === null
+// Compteur de lecteurs : doit augmenter de 1 à CHAQUE clic, jamais de 2
+window.__audioProbe.created.length;
 ```
 
----
+| Situation | `created.length` |
+|---|---|
+| après la 1ʳᵉ écoute | 1 |
+| après **un** clic de réécoute | **2** (immédiat) |
+| après un 2ᵉ clic | 2 (arrêt, aucun lecteur créé) |
 
-### Étape 6 — Rejeu depuis le cache ⚠️ **le second test décisif**
+> Si le premier clic de réécoute ne crée **aucun** lecteur et n'émet aucun son,
+> tu observes la régression : signale-le, le correctif n'est pas déployé.
 
-1. Clique de nouveau sur `▶` (avec la pastille).
+### ④ Dix réécoutes ne déclenchent aucune requête facturée ⚠️ **le test décisif**
+
+Note le nombre d'appels `POST /api/voice-preview` affiché par le filtre Réseau.
+Puis clique **dix fois** sur `▶` de Brise (chaque clic pair arrête, chaque clic
+impair relance).
 
 **Attendu**
-- [ ] Le son se rejoue **instantanément** (< 200 ms, pas de `…`).
-- [ ] **Aucun** `POST /api/voice-preview` dans l'onglet Réseau.
-- [ ] La phrase est identique (même enregistrement).
-- [ ] Le son dure la même durée.
-
-**C'est la preuve que le second écoute ne coûte rien.** Si un `POST
-/api/voice-preview` apparaît, le cache ne fonctionne pas et chaque écoute est
-refacturée.
-
-**Vérification objective** : compte les appels réseau.
+- [ ] Le compteur d'appels `voice-preview` **ne bouge pas** : il reste à **1**.
+- [ ] Aucune nouvelle entrée dans le panneau Réseau.
+- [ ] Le son est identique à chaque fois (même enregistrement).
 
 ```js
-// Colle AVANT l'étape 6, puis relis le résultat après
+// Preuve indépendante du panneau Réseau
 performance.getEntriesByType('resource')
-  .filter(e => e.name.includes('/api/voice-preview'))
-  .length   // doit rester identique entre l'étape 5 et l'étape 6
+  .filter(e => e.name.includes('/api/voice-preview')).length;
 ```
 
----
+**Relève ce nombre avant et après les dix clics.** Il doit être **identique**.
 
-### Étape 7 — Plusieurs voix
+> S'il augmente, le cache ne fonctionne pas et **chaque écoute est refacturée**.
+> C'est le défaut le plus coûteux possible — arrête le test et signale-le.
 
-Répète les étapes 2 à 4 pour **Vesper** (anglais britannique), **Nira** (hindi)
-et **Noeul** (coréen).
+### ⑤ Les ressources sont libérées à la fermeture
+
+Après avoir cliqué sur `■` (ou laissé le son finir) :
+
+```js
+window.__audioProbe.closed;                       // connexions WebRTC fermées
+window.__audioProbe.paused;                       // pause() réellement appelée
+window.__audioProbe.created.at(-1).srcObject;     // doit être null
+```
 
 **Attendu**
-- [ ] Chaque voix produit un timbre **différent**.
-- [ ] Chaque échantillon est dans **sa** langue documentée.
-- [ ] Chaque voix reçoit sa propre pastille de cache.
+- [ ] `closed` ≥ 1 : la `RTCPeerConnection` a bien été fermée.
+- [ ] `paused` ≥ 1 : `pause()` a été appelé sur le lecteur.
+- [ ] `srcObject` est `null` : le flux est détaché.
 
-> Les 28 voix partagent le même code de sélection ; en tester 4 dans des langues
-> différentes prouve le mécanisme. Tester les 28 serait long sans rien ajouter.
+> Il n'y a **pas** de `paused === true` à exiger : le hook ne met pas le lecteur
+> en pause, il lui retire son flux (`srcObject = null`). C'est équivalent pour
+> couper le son, et c'est ce que l'on observe ici.
+
+> Une session non fermée continue d'être **facturée à la seconde**, y compris
+> pendant le silence. C'est le contrôle le plus important pour la facture.
 
 ---
 
 ## 4. Résultats — à remplir
 
-| Étape | Attendu | Observé | OK |
+| # | Vérification | Mesure | OK |
 |---|---|---|---|
-| 1. Auth | 200 sur `/api/voice-profiles` | | ☐ |
-| 2. Session | 200 sur `/api/voice-preview`, `sampleVoice` correct | | ☐ |
-| 3. Flux | `■` après ~6 s, pas d'erreur RTC | | ☐ |
-| 4. **Audible** | phrase française de Brise **entendue** | | ☐ |
-| 5. Arrêt | son coupé, aucun appel réseau | | ☐ |
-| 6. **Rejeu** | instantané, **0 appel** `voice-preview` | | ☐ |
-| 7. Multi-voix | timbres distincts, langues correctes | | ☐ |
+| ① | Connexion GPT-Live | `POST /api/voice-preview` = ____ | ☐ |
+| ② | Voix **entendue** | piste `muted:false, state:live`, `paused:false` | ☐ |
+| ③ | Premier clic joue | `created` 1 → 2, son immédiat | ☐ |
+| ④ | **10 réécoutes gratuites** | `voice-preview` : ____ avant → ____ après | ☐ |
+| ⑤ | Ressources libérées | `closed` = ____, `paused` = ____, `srcObject` null | ☐ |
 
 ---
 
 ## 5. Ce que ce protocole ne prouve pas
 
-- ❌ Le comportement sur **mobile** (iOS/Safari audio, Android)
-- ❌ La qualité du son sur haut-parleur de téléphone
-- ❌ La robustesse réseau (4G instable, changement de réseau)
-- ❌ Le coût réel facturé par OpenAI (à lire dans le tableau de bord OpenAI)
+- ❌ Mobile (iOS/Safari audio, Android) — WebKit traite `MediaRecorder` et
+  `srcObject` différemment.
+- ❌ Robustesse réseau (4G instable, changement de réseau).
+- ❌ Le coût réel facturé par OpenAI (à lire dans son tableau de bord, pas ici).
+- ❌ Le comportement avec un `MediaRecorder` refusé : couvert par un test
+  automatisé (session fermée, interface non bloquée), pas par ce protocole.
 
 ---
 
 ## 6. Après le test
 
-- Si **tout passe** : la fonctionnalité est prouvée de bout en bout, la PR #16
-  peut être fusionnée.
-- Si **l'étape 4 échoue** (rien entendu) : le défaut est dans la réception
-  WebRTC, pas dans le cache — envoie la sortie console de l'étape 4.
-- Si **l'étape 6 échoue** (un POST apparaît) : le cache `recordingsRef` ne
-  fonctionne pas — c'est un défaut réel à corriger avant fusion.
+| Observation | Conclusion |
+|---|---|
+| Les cinq cases passent | fonctionnalité prouvée de bout en bout → **VALIDÉ** |
+| ② échoue (rien entendu) | défaut de réception WebRTC — envoie la sortie de la sonde |
+| ③ échoue (deux clics) | le correctif `2cf6ec4` n'est pas déployé |
+| ④ échoue (appels en plus) | le cache est mort — défaut réel, ne pas fusionner |
+| ⑤ échoue (`closed` = 0) | session laissée ouverte = facturation continue |
+
+Reviens avec ces cinq nombres : ils suffisent à trancher.
