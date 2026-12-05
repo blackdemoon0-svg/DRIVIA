@@ -7,7 +7,37 @@ globalThis.React = React;
 globalThis.window = globalThis;
 globalThis.URL.createObjectURL = () => "blob:x"; globalThis.URL.revokeObjectURL = () => {};
 globalThis.Audio = class { play(){return Promise.resolve();} pause(){} };
-globalThis.RTCPeerConnection = class { constructor(){this.connectionState="new";this.receivers=[];} addTransceiver(){} getReceivers(){return [];} async createOffer(){return {type:"offer",sdp:"O"};} async setLocalDescription(d){this.localDescription=d;} async setRemoteDescription(){} close(){} };
+/**
+ * Un peer connection RÉALISTE.
+ *
+ * Ce faux objet produisait `sdp: "O"` et n'exposait aucun `iceGatheringState` :
+ * une offre de un caractère, sans section audio ni candidat réseau. Aucun
+ * navigateur ne produit cela, et la route la refuse désormais — à juste titre.
+ * Les assertions de ce fichier n'ont pas changé : c'est la simulation qui
+ * cesse de décrire un cas qui n'existe pas.
+ */
+const OFFER_LIKE = [
+  "v=0",
+  "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "a=ice-ufrag:8hhY",
+  "a=ice-pwd:asd88fgpdd777uzjYhagZg",
+  "a=fingerprint:sha-256 11:22:33:44:55:66:77:88",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "c=IN IP4 0.0.0.0",
+  "a=mid:0",
+  "a=recvonly",
+  "a=candidate:1 1 udp 2130706431 192.168.1.10 54321 typ host",
+].join("\r\n") + "\r\n";
+globalThis.RTCPeerConnection = class {
+  constructor(){ this.connectionState="new"; this.receivers=[]; this.iceGatheringState="complete"; }
+  addTransceiver(){} getReceivers(){return [];}
+  async createOffer(){ return {type:"offer",sdp:OFFER_LIKE}; }
+  async setLocalDescription(d){ this.localDescription=d; }
+  async setRemoteDescription(){} close(){}
+  addEventListener(){} removeEventListener(){}
+};
 globalThis.MediaRecorder = undefined;
 
 let scenario = null;

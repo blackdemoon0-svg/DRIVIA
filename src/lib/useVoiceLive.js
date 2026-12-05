@@ -4,6 +4,7 @@ import { startVoiceSession, endVoiceSession, heartbeatVoiceSession, voiceErrorMe
 // Le même module sert le serveur et le navigateur, donc les deux côtés
 // s'accordent sur ce qu'est une offre utilisable.
 import { describeSdp } from '../../server/webrtc/sdp.js'
+import { createTraceId, probeSdp, traceLine } from '../../server/webrtc/trace.js'
 
 // Conversation vocale temps réel avec GPT-Live, en WebRTC.
 //
@@ -132,10 +133,28 @@ export function mergeVoiceHistory(chatHistory, voiceMemory) {
   return merged
 }
 
+/**
+ * Journalise une ligne de trace, sans jamais faire échouer la négociation.
+ *
+ * La console du navigateur n'est pas un canal fiable (absente, bridée, ou
+ * silencieuse en production) : ce journal est un CONFORT de diagnostic. La
+ * trace qui compte est celle que le serveur écrit, et l'identifiant voyage dans
+ * le corps de la requête pour la retrouver.
+ */
+function traceLog(line) {
+  try {
+    console.info(`[voice] ${line}`)
+  } catch {
+    /* la trace ne doit jamais interrompre un appel */
+  }
+}
+
 export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }) {
   const [status, setStatus] = useState('idle') // idle | connecting | live | error
   const [micEnabled, setMicEnabled] = useState(false)
   const [error, setError] = useState(null)
+  // Identifiant de la négociation en cours, partagé par les trois étapes.
+  const traceIdRef = useRef(null)
   const [quota, setQuota] = useState(null)
   const [transcript, setTranscript] = useState([])
 
@@ -446,8 +465,25 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
 
         // Le SDP est lu sur `pc.localDescription`, qui reflète l'état NÉGOCIÉ
         // (avec les candidats), et non sur l'offre initiale.
+        let traceId = traceIdRef.current
         const localSdp = pc.localDescription?.sdp ?? null
         const shape = describeSdp(localSdp)
+
+        // ── Étape 1/3 : ce que le NAVIGATEUR produit réellement ─────────────
+        // Trois mesures, sur une même trace : l'offre brute, l'offre négociée,
+        // et l'état de collecte. Un SDP qui existe à l'offre mais pas dans
+        // `localDescription` désigne un `setLocalDescription` non tenu ; un
+        // `localDescription` sans candidat désigne une collecte ICE inaboutie.
+        traceId = createTraceId()
+        traceIdRef.current = traceId
+        const offerProbe = probeSdp(offer.sdp)
+        const localProbe = probeSdp(localSdp)
+        traceLog(
+          traceLine(traceId, 'browser', {
+            ...localProbe,
+            detail: `offer=${offerProbe.length} ice=${pc.iceGatheringState} complete=${gathering.complete ? 1 : 0}`,
+          }),
+        )
 
         // ── Ne jamais envoyer une offre qu'on sait inutilisable ──────────────
         // Une offre sans candidat ICE n'aboutit à aucune connexion. L'envoyer
@@ -474,6 +510,8 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
         // VEYVRO de garder le fil après un changement de voix.
         const answer = await startVoiceSession({
           sdp: localSdp,
+          // Identifiant de traçage : fabriqué ici, journalisé aux trois étapes.
+          trace: traceId,
           voice: sessionVoice,
           history: mergeVoiceHistory(history, voiceHistoryRef.current),
           accessToken,

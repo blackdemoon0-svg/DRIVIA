@@ -1,6 +1,13 @@
 import crypto from "node:crypto";
 import { recordVoiceRejection } from "./voice-readiness.js";
 import { checkOfferSdp, describeSdp } from "../server/webrtc/sdp.js";
+import {
+  firstEmptyStage,
+  normalizeTraceId,
+  probeSdp,
+  traceLine,
+  type TraceId,
+} from "../server/webrtc/trace.js";
 import { authorizeRequest, IdentityUnavailableError, readAccessEnv } from "../server/access.js";
 import {
   activateVoiceSession,
@@ -248,6 +255,52 @@ async function ensureActivated(
   }
 }
 
+/**
+ * Sérialise le corps `POST /v1/live/sessions` — et **vérifie les octets**.
+ *
+ * Le SDP était déjà validé en amont, mais rien ne contrôlait le résultat de la
+ * sérialisation : une valeur qui deviendrait `""` ou disparaîtrait en route
+ * (clé dupliquée, `undefined`, conversion) ne se verrait qu'auprès du
+ * fournisseur, sous la forme `failed to unmarshal SDP: EOF`.
+ *
+ * La vérification porte donc sur le corps SÉRIALISÉ, relu : c'est le seul
+ * contrôle qui parle des octets réellement transmis.
+ */
+export function serializeLiveSessionBody(
+  sessionConfig: Record<string, unknown>,
+  input: unknown[],
+  sdp: string,
+): string {
+  const body = JSON.stringify({
+    session: input.length > 0 ? { ...sessionConfig, input } : sessionConfig,
+    transport: { type: "webrtc", sdp },
+  });
+
+  // Relecture : ce qui a été écrit est-il ce qui sera lu ?
+  let parsed: { transport?: { sdp?: unknown } } | null = null;
+  try {
+    parsed = JSON.parse(body) as { transport?: { sdp?: unknown } } | null;
+  } catch {
+    parsed = null;
+  }
+  const sent = typeof parsed?.transport?.sdp === "string" ? parsed.transport.sdp : "";
+  if (!sent.trim() || sent !== sdp) {
+    // Une erreur interne, pas un refus utilisateur : elle doit être bruyante.
+    throw new LivePayloadSerializationError(
+      "transport.sdp absent ou altéré après sérialisation du corps fournisseur.",
+    );
+  }
+  return body;
+}
+
+/** Le corps fournisseur ne portait pas le SDP attendu : bug interne, jamais silencieux. */
+export class LivePayloadSerializationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LivePayloadSerializationError";
+  }
+}
+
 export async function createLiveSession(options: {
   apiKey: string;
   baseUrl: string;
@@ -275,10 +328,14 @@ export async function createLiveSession(options: {
         "Content-Type": "application/json",
         "OpenAI-Safety-Identifier": safetyIdentifier(options.userId),
       },
-      body: JSON.stringify({
-        session: input.length > 0 ? { ...sessionConfig, input } : sessionConfig,
-        transport: { type: "webrtc", sdp: options.sdp },
-      }),
+      // ── Le corps HTTP, construit et vérifié en une fois ──────────────────
+      //
+      // `transport.sdp` reçoit `options.sdp` TEL QUEL. `JSON.stringify` peut
+      // rendre `""` pour `undefined`, mais pas pour une chaîne non vide : la
+      // seule façon d'envoyer un SDP vide est donc de le passer vide. On le
+      // vérifie sur le corps SÉRIALISÉ, pas sur la variable d'entrée — c'est
+      // le seul contrôle qui porte sur les octets réellement envoyés.
+      body: serializeLiveSessionBody(sessionConfig, input, options.sdp),
       signal: controller.signal,
     });
 
@@ -550,6 +607,19 @@ export default async function handler(request: ApiRequest, response: ApiResponse
 
   const body = bodyRecord(request.body);
 
+  // ── Étape 1/3 : ce que L'API reçoit réellement ────────────────────────────
+  //
+  // L'identifiant de trace est fabriqué par le NAVIGATEUR et voyage dans le
+  // corps : c'est ce qui permet de recoller les trois étapes (navigateur, API,
+  // fournisseur) d'une même requête, sans jamais journaliser le SDP.
+  const trace: TraceId = normalizeTraceId(body.trace);
+  const receivedSdp = probeSdp(body.sdp);
+  try {
+    console.warn(traceLine(trace, "api", receivedSdp));
+  } catch {
+    /* la journalisation ne doit jamais faire échouer la requête */
+  }
+
   // ── Le SDP est validé ICI, avant toute réservation et tout appel fournisseur ─
   //
   // La vérification précédente ne regardait que « chaîne non vide ». Une offre
@@ -581,9 +651,15 @@ export default async function handler(request: ApiRequest, response: ApiResponse
       incomplete:
         "La description de session est incomplète : aucun candidat réseau (ICE) ou pas de piste audio.",
     };
+    // ── Arrêt net : le SDP est inutilisable AVANT tout appel au fournisseur ──
+    // L'étape fautive est nommée dans la réponse et dans le journal.
+    response.setHeader("X-Voice-Trace", trace);
+    response.setHeader("X-Voice-Stage", "api");
     return response.status(400).json({
       code: "invalid_offer",
       problem: offer.problem,
+      trace,
+      stage: "api",
       // Ce que le client doit faire dépend de la cause : une offre incomplète se
       // répare en attendant la fin de la collecte ICE, une offre vide en
       // recréant la connexion.
@@ -678,6 +754,36 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   const baseUrl =
     readEnvVar("VEYVRO_AI_BASE_URL", "VEYDRIVO_AI_BASE_URL", "DRIVIA_AI_BASE_URL") ||
     "https://api.openai.com/v1";
+
+  // ── Étape 3/3 : ce qui partira réellement vers le fournisseur ─────────────
+  //
+  // Juste avant l'appel, on mesure `sdp` — la valeur exacte placée dans
+  // `transport.sdp`. Si elle est vide ici, c'est que le SDP s'est perdu EN
+  // AMONT, et l'étape fautive est nommée : on n'appelle pas le fournisseur
+  // pour lui faire dire « unmarshal SDP: EOF » à notre place.
+  const outgoingSdp = probeSdp(sdp);
+  const lossyStage = firstEmptyStage([
+    { stage: "browser", probe: receivedSdp },
+    { stage: "api", probe: outgoingSdp },
+  ]);
+  try {
+    console.warn(traceLine(trace, "provider", { ...outgoingSdp, detail: "pre_call" }));
+  } catch {
+    /* jamais bloquant */
+  }
+  if (lossyStage || !outgoingSdp.present) {
+    response.setHeader("X-Voice-Trace", trace);
+    response.setHeader("X-Voice-Stage", lossyStage ?? "provider");
+    return response.status(400).json({
+      code: "invalid_offer",
+      problem: "empty",
+      trace,
+      stage: lossyStage ?? "provider",
+      retryable: true,
+      error:
+        "La description de session s'est perdue avant l'envoi au fournisseur. Aucun appel n'a été effectué. / The session description was lost before reaching the provider; no call was made.",
+    });
+  }
 
   const created = await createLiveSession({
     apiKey,

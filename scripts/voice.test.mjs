@@ -465,7 +465,30 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
 // ---------------------------------------------------------------------------
 {
   const PREVIEW_USER = USER;
-  const OFFER = "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n";
+  /**
+   * Offre SDP réaliste.
+   *
+   * Ce fixture était un SDP de quatre lignes, sans section `m=audio` ni
+   * candidat ICE : il ne franchissait la route que parce que celle-ci ne
+   * vérifiait rien. Depuis que `/api/voice-session` ET `/api/voice-preview`
+   * valident la forme, il faut une offre qui en soit vraiment une — sinon ce
+   * test mesure un chemin que le navigateur ne produit jamais.
+   */
+  const OFFER = [
+    "v=0",
+    "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+    "s=-",
+    "t=0 0",
+    "a=group:BUNDLE 0",
+    "a=ice-ufrag:8hhY",
+    "a=ice-pwd:asd88fgpdd777uzjYhagZg",
+    "a=fingerprint:sha-256 11:22:33:44:55:66:77:88",
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+    "c=IN IP4 0.0.0.0",
+    "a=mid:0",
+    "a=sendrecv",
+    "a=candidate:1 1 udp 2130706431 192.168.1.10 54321 typ host",
+  ].join("\r\n") + "\r\n";
 
   // Fabriques locales : ce bloc vit avant les stubs de la section 6, il ne doit
   // dépendre d'aucune définition déclarée plus bas (zone morte temporelle).
@@ -1281,6 +1304,69 @@ function decouvertePlan() {
     assert.equal(calls.live.length, 0, "une offre invalide n'atteint pas le fournisseur");
     pass("/api/voice-session : offre absente ou démesurée refusée avant tout appel");
   }
+
+  // ── Les QUATRE causes de refus, avec le vrai gestionnaire ────────────────
+  //
+  // L'ancien contrôle ne distinguait que « vide » et « trop long ». Un SDP de
+  // 36 caractères sans `m=audio` passait donc pour une offre valide — c'est
+  // précisément la charge que le fournisseur rejetait par « unmarshal SDP:
+  // EOF ». Chaque cause doit maintenant être nommée ET bloquer l'appel.
+  {
+    const causes = [
+      { label: "absente", body: { voice: "brise" }, problem: "missing" },
+      { label: "vide", body: { sdp: "", voice: "brise" }, problem: "empty" },
+      { label: "espaces", body: { sdp: "  \r\n ", voice: "brise" }, problem: "empty" },
+      { label: "malformée (pas de m=)", body: { sdp: "v=0\r\ns=-\r\n", voice: "brise" }, problem: "malformed" },
+      {
+        label: "incomplète (aucun candidat ICE)",
+        body: { sdp: "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n", voice: "brise" },
+        problem: "incomplete",
+      },
+      {
+        label: "type inattendu (objet)",
+        body: { sdp: { sdp: OFFER_SDP }, voice: "brise" },
+        problem: "missing",
+      },
+    ];
+    for (const cause of causes) {
+      const calls = installStub({ rows: proPlan() });
+      const out = await callSession({ body: cause.body });
+      assert.equal(out.status, 400, `offre ${cause.label} → 400 (reçu ${out.status})`);
+      assert.equal(out.body.code, "invalid_offer", `offre ${cause.label} → code`);
+      assert.equal(out.body.problem, cause.problem, `offre ${cause.label} → cause nommée`);
+      assert.ok(typeof out.body.trace === "string" && out.body.trace.length >= 8, `offre ${cause.label} → trace`);
+      assert.equal(out.body.stage, "api", `offre ${cause.label} → étape`);
+      assert.equal(calls.live.length, 0, `offre ${cause.label} : aucun appel fournisseur`);
+      assert.equal(
+        calls.store.reserved(USER) + calls.store.consumed(USER),
+        0,
+        `offre ${cause.label} : aucun quota réservé`,
+      );
+    }
+    pass("/api/voice-session : les six formes d'offre invalide sont refusées, nommées, tracées");
+  }
+
+  // ── Une offre valide traverse : le SDP part TEL QUEL ────────────────────
+  {
+    const calls = installStub({ rows: proPlan() });
+    const out = await callSession({ body: { sdp: OFFER_SDP, voice: "brise", trace: "v-testtrace1" } });
+    assert.equal(out.status, 201, `offre valide → 201 (reçu ${out.status})`);
+    assert.equal(calls.live.length, 1, "le fournisseur est appelé une fois");
+    const sent = calls.live[0];
+    assert.equal(sent.body.transport.type, "webrtc");
+    assert.equal(
+      sent.body.transport.sdp,
+      OFFER_SDP.trim(),
+      "le SDP transmis est identique à celui reçu, aux blancs de bord près",
+    );
+    assert.ok(
+      sent.body.transport.sdp.length === OFFER_SDP.trim().length,
+      "aucune troncature entre la réception et l'envoi",
+    );
+    pass("/api/voice-session : offre valide transmise telle quelle, sans troncature");
+  }
+
+
 
   // Formule sans voix (Découverte) : refus 403 sans appel fournisseur.
   {

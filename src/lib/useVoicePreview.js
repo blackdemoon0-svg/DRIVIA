@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchVoicePreviewSdp } from './chatApi'
+import { describeSdp } from '../../server/webrtc/sdp.js'
+import { createTraceId } from '../../server/webrtc/trace.js'
 
 /**
  * Aperçu audio d'une voix, joué depuis une VRAIE session GPT-Live.
@@ -30,6 +32,36 @@ import { fetchVoicePreviewSdp } from './chatApi'
 
 /** Assez pour une phrase courte ; au-delà, on coupe et on garde ce qu'on a. */
 const MAX_SAMPLE_MS = 6_000
+/** Combien de temps attendre la collecte ICE avant d'abandonner. */
+const ICE_GATHERING_TIMEOUT_MS = 5000
+
+/**
+ * Attend la fin de la collecte ICE, en distinguant succès et expiration.
+ *
+ * Reproduit volontairement la version de `useVoiceLive` : deux implémentations
+ * divergentes du même besoin finissent toujours par diverger sur le cas limite.
+ */
+function waitForIceGathering(pc) {
+  return new Promise((resolve) => {
+    // Aucun état ICE exposé : il n'y a rien à attendre, et attendre quand même
+    // ajouterait cinq secondes à chaque aperçu pour un résultat identique.
+    if (typeof pc?.iceGatheringState !== 'string') return resolve({ complete: false })
+    let settled = false
+    const finish = (complete) => {
+      if (settled) return
+      settled = true
+      pc.removeEventListener?.('icegatheringstatechange', check)
+      resolve({ complete })
+    }
+    const check = () => {
+      if (pc.iceGatheringState === 'complete') finish(true)
+    }
+    if (pc.iceGatheringState === 'complete') return finish(true)
+    pc.addEventListener?.('icegatheringstatechange', check)
+    setTimeout(() => finish(pc.iceGatheringState === 'complete'), ICE_GATHERING_TIMEOUT_MS)
+  })
+}
+
 /** Le temps de négocier la session (`/api/voice-preview`). */
 const NEGOTIATION_TIMEOUT_MS = 20_000
 /** Silence toléré après la réponse avant d'abandonner : le modèle doit parler. */
@@ -341,14 +373,34 @@ export function useVoicePreview({ accessToken } = {}) {
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
 
+        // ── Attente de la collecte ICE ───────────────────────────────────────
+        // Elle était TOTALEMENT ABSENTE ici : le SDP était lu juste après
+        // `setLocalDescription`, donc avant que le moindre candidat réseau ne
+        // soit réuni. Une offre sans candidat n'aboutit à aucune connexion —
+        // et le serveur la refuse désormais explicitement plutôt que de la
+        // transmettre au fournisseur.
+        await waitForIceGathering(pc)
+
         const negotiationTimer = setTimeout(
           () => abandon("L'aperçu vocal n'a pas répondu à temps."),
           NEGOTIATION_TIMEOUT_MS,
         )
         timersRef.current.push({ id: 'negotiation', handle: negotiationTimer })
 
-        const answer = await fetchVoicePreviewSdp(session.voiceId, pc.localDescription?.sdp ?? offer.sdp, {
+        // Lu APRÈS la collecte, sur `localDescription` (état négocié), et
+        // vérifié avant l'envoi : rien ne part si l'offre est inutilisable.
+        const localSdp = pc.localDescription?.sdp ?? null
+        const shape = describeSdp(localSdp)
+        const trace = createTraceId()
+        if (!localSdp || !shape.hasAudio || shape.candidates === 0) {
+          throw new Error(
+            "La préparation du réseau audio a pris trop de temps. Réessayez. / Audio networking timed out.",
+          )
+        }
+
+        const answer = await fetchVoicePreviewSdp(session.voiceId, localSdp, {
           accessToken,
+          trace,
         })
         clearTimeout(negotiationTimer)
 

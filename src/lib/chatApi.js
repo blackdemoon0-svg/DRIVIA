@@ -191,6 +191,12 @@ export class VoiceApiError extends Error {
     this.retryAfterSeconds = meta.retryAfterSeconds ?? null
     this.limitMinutes = meta.limitMinutes ?? null
     this.remainingSeconds = meta.remainingSeconds ?? null
+    // Étape de la négociation où l'offre a été refusée (`browser`, `api`,
+    // `provider`) et identifiant de traçage : c'est ce qui permet de dire à
+    // l'utilisateur OÙ le SDP a disparu, au lieu de le laisser deviner.
+    this.problem = meta.problem ?? null
+    this.stage = meta.stage ?? null
+    this.trace = meta.trace ?? null
   }
 }
 
@@ -220,6 +226,11 @@ async function voiceRequest(path, { method = 'GET', accessToken, body, signal } 
         // Champ refusé par le fournisseur : il vient d'un en-tête, donc il
         // survit même quand le corps de la réponse est générique.
         rejectedParam: response.headers.get('x-voice-rejected-param') ?? null,
+        // La trace survit même quand le corps est générique : elle est posée
+        // en en-tête, et reprise du corps quand il la porte.
+        problem: payload?.problem ?? null,
+        stage: payload?.stage ?? response.headers.get('x-voice-stage') ?? null,
+        trace: payload?.trace ?? response.headers.get('x-voice-trace') ?? null,
         retryAfterSeconds: Number(response.headers.get('retry-after') ?? payload?.retryAfterSeconds) || null,
         limitMinutes: payload?.limit ?? null,
         remainingSeconds: payload?.remainingSeconds ?? null,
@@ -248,12 +259,15 @@ export async function saveVoicePreference(accessToken, voiceId, options = {}) {
  * Ouvre une session Live : renvoie { sessionId, sdp, voice, quota }.
  * `history` permet de reprendre le contexte de la conversation texte.
  */
-export async function startVoiceSession({ sdp, voice, history, accessToken, signal } = {}) {
+export async function startVoiceSession({ sdp, voice, history, accessToken, signal, trace } = {}) {
   if (!accessToken) throw new VoiceApiError(401, 'Connectez-vous à VEYVRO pour utiliser la voix.', 'auth_required')
   return voiceRequest('/api/voice-session', {
     method: 'POST',
     accessToken,
-    body: { sdp, voice, history: Array.isArray(history) ? history : undefined },
+    // `trace` est l'identifiant de la négociation, fabriqué par le navigateur.
+    // Il ne porte aucune donnée personnelle et sert uniquement à recoller les
+    // journaux des trois étapes d'une même requête.
+    body: { sdp, voice, history: Array.isArray(history) ? history : undefined, trace },
     signal,
   })
 }
@@ -304,7 +318,23 @@ export function voiceErrorMessage(error) {
   if (code === 'voice_unavailable')
     return "La conversation vocale n'est pas disponible pour ce compte pour le moment."
   if (code === 'identity_unavailable') return 'Le service de compte est momentanément indisponible. Réessayez.'
-  if (code === 'invalid_offer') return 'La connexion audio n’a pas pu être préparée. Réessayez.'
+  if (code === 'invalid_offer') {
+    // ── Nommer l'étape, plutôt que « réessayez » ────────────────────────────
+    // Un refus d'offre a une cause précise et un endroit précis. Les taire
+    // condamne l'utilisateur (et le mainteneur) à un second aller-retour.
+    const stage = typeof error?.stage === 'string' ? error.stage : null
+    const cause =
+      error?.problem === 'incomplete' || error?.problem === 'timeout'
+        ? 'le réseau n’a fourni aucune adresse audio'
+        : error?.problem === 'malformed'
+          ? 'l’offre audio était illisible'
+          : error?.problem === 'empty' || error?.problem === 'missing'
+            ? 'aucune offre audio n’a été produite'
+            : 'la connexion audio n’a pas pu être préparée'
+    const where = stage ? ` (étape ${stage})` : ''
+    const trace = typeof error?.trace === 'string' ? ` — trace ${error.trace}` : ''
+    return `La connexion audio n’a pas pu être préparée : ${cause}${where}. Réessayez.${trace}`
+  }
   if (code === 'invalid_session') {
     // ── Ne JAMAIS remplacer un message détaillé par un renvoi ────────────────
     // Le serveur rédige déjà un message utile, qui nomme le champ refusé et
@@ -353,7 +383,8 @@ export async function fetchVoicePreviewSdp(voiceId, sdp, options = {}) {
   return voiceRequest('/api/voice-preview', {
     method: 'POST',
     accessToken: options.accessToken ?? null,
-    body: { voice: voiceId, sdp },
+    // `trace` recolle les journaux des trois étapes d'une même négociation.
+    body: { voice: voiceId, sdp, trace: options.trace },
     signal: options.signal,
   })
 }

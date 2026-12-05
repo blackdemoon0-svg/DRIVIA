@@ -61,6 +61,8 @@ import { consumePreviewCredit } from "../server/previewLimit.js";
 import { claimPreview, retryAfterSeconds } from "../server/previewStore.js";
 import { DEFAULT_VOICE_ID, resolveVoice } from "../server/ai/voiceCatalog.js";
 import { buildPreviewSessionConfig } from "./_previewConfig.js";
+import { checkOfferSdp } from "../server/webrtc/sdp.js";
+import { firstEmptyStage, normalizeTraceId, probeSdp, traceLine } from "../server/webrtc/trace.js";
 
 /**
  * The provider answers in a handful of seconds; anything beyond this is an
@@ -226,11 +228,55 @@ export default async function handler(request: PreviewRequest, response: Preview
 
   // ── 4. Request shape ─────────────────────────────────────────────────────
   const body = bodyRecord(request.body);
-  const sdp = typeof body.sdp === "string" ? body.sdp.trim() : "";
-  if (!sdp || sdp.length > MAX_SDP_CHARACTERS) {
+
+  // ── Étape API de l'aperçu ─────────────────────────────────────────────────
+  // Cette route a un SECOND chemin vers le fournisseur, et il était resté avec
+  // la validation naïve d'origine : « chaîne non vide ». Une offre sans section
+  // audio ou sans candidat ICE y passait donc encore, alors que la même offre
+  // est refusée sur `/api/voice-session`. Le correctif précédent n'avait traité
+  // qu'un seul des deux chemins.
+  const trace = normalizeTraceId(body.trace);
+  const receivedSdp = probeSdp(body.sdp);
+  try {
+    console.warn(traceLine(trace, "api", { ...receivedSdp, detail: "voice_preview" }));
+  } catch {
+    /* jamais bloquant */
+  }
+
+  const offer = checkOfferSdp(body.sdp);
+  if (!offer.ok) {
+    response.setHeader?.("X-Voice-Trace", trace);
+    response.setHeader?.("X-Voice-Stage", "api");
     return response.status(400).json({
       code: "invalid_offer",
+      problem: offer.problem,
+      trace,
+      stage: "api",
+      retryable: offer.problem === "incomplete" || offer.problem === "missing",
+      error: `La description de session est inutilisable (${offer.problem}). Aucun appel n'a été effectué. / The session description was rejected before reaching the provider.`,
+    });
+  }
+  const sdp = offer.sdp;
+  if (sdp.length > MAX_SDP_CHARACTERS) {
+    return response.status(400).json({
+      code: "invalid_offer",
+      problem: "empty",
       error: "A WebRTC session description (SDP offer) is required.",
+    });
+  }
+
+  // Même garantie qu'au-dessus : le SDP ne peut pas s'être vidé en route.
+  const lossyStage = firstEmptyStage([
+    { stage: "browser", probe: receivedSdp },
+    { stage: "api", probe: probeSdp(sdp) },
+  ]);
+  if (lossyStage) {
+    response.setHeader?.("X-Voice-Stage", lossyStage);
+    return response.status(400).json({
+      code: "invalid_offer",
+      trace,
+      stage: lossyStage,
+      error: "La description de session s'est perdue avant l'envoi au fournisseur.",
     });
   }
 

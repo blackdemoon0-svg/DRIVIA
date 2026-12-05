@@ -29,6 +29,9 @@
 export const CAPTURE_MS = 6_000;
 /** Au-delà, la négociation est considérée comme perdue. */
 export const NEGOTIATION_TIMEOUT_MS = 25_000;
+
+/** Combien de temps le diagnostic attend la collecte ICE avant de conclure. */
+export const ICE_GATHERING_TIMEOUT_MS = 5_000;
 /** Silence toléré après connexion avant de conclure que rien n'arrive. */
 export const SILENCE_TIMEOUT_MS = 9_000;
 /** Nombre de réécoutes demandées par le test de cache. */
@@ -192,6 +195,33 @@ export async function startPreview({ accessToken, voiceId = 'brise', onStage = (
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
 
+    // ── Attente de la collecte ICE ───────────────────────────────────────────
+    // Elle manquait ici aussi : le diagnostic envoyait une offre sans candidat
+    // et imputait au fournisseur un échec qui venait de la collecte inaboutie.
+    // Ce chemin sert précisément à PROUVER où ça casse : il doit donc mesurer
+    // la même chose que le vrai, pas une variante.
+    const ice = { state: pc.iceGatheringState, complete: false };
+    // Rien à attendre si l'environnement n'expose aucun état ICE.
+    await (typeof pc.iceGatheringState !== 'string' ? Promise.resolve() : new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        ice.state = pc.iceGatheringState;
+        ice.complete = pc.iceGatheringState === 'complete';
+        resolve();
+      };
+      if (pc.iceGatheringState === 'complete') return finish();
+      pc.addEventListener('icegatheringstatechange', () => {
+        if (pc.iceGatheringState === 'complete') finish();
+      });
+      setTimeout(finish, ICE_GATHERING_TIMEOUT_MS);
+    }));
+    const sentSdp = pc.localDescription?.sdp ?? offer.sdp ?? '';
+    observations.trace = observations.trace ?? null;
+    observations.ice = ice;
+    observations.sdpLength = typeof sentSdp === 'string' ? sentSdp.trim().length : 0;
+
     const controller = new AbortController();
     const guard = setTimeout(() => controller.abort(), NEGOTIATION_TIMEOUT_MS);
 
@@ -203,7 +233,7 @@ export async function startPreview({ accessToken, voiceId = 'brise', onStage = (
           'Content-Type': 'application/json',
           ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
         },
-        body: JSON.stringify({ voice: voiceId, sdp: pc.localDescription?.sdp ?? offer.sdp }),
+        body: JSON.stringify({ voice: voiceId, sdp: sentSdp, trace: observations.trace }),
         signal: controller.signal,
       });
     } finally {

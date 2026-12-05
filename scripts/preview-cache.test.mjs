@@ -87,18 +87,44 @@ class FakeAudio {
 }
 globalThis.Audio = FakeAudio;
 
+/**
+ * Offre SDP réaliste, de la forme que produit un navigateur.
+ *
+ * L'ancienne valeur, `"OFFER"`, n'est pas un SDP : ni version, ni section
+ * audio, ni candidat. Elle traversait la route parce que celle-ci ne vérifiait
+ * que « chaîne non vide ». Depuis que l'offre est validée sur sa forme, il faut
+ * une vraie offre — sinon ce test décrit un chemin qui n'existe pas.
+ */
+const OFFER_LIKE = [
+  "v=0",
+  "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "a=ice-ufrag:8hhY",
+  "a=ice-pwd:asd88fgpdd777uzjYhagZg",
+  "a=fingerprint:sha-256 11:22:33:44:55:66:77:88",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "c=IN IP4 0.0.0.0",
+  "a=mid:0",
+  "a=recvonly",
+  "a=candidate:1 1 udp 2130706431 192.168.1.10 54321 typ host",
+].join("\r\n") + "\r\n";
+
 globalThis.RTCPeerConnection = class {
   constructor() {
     this.connectionState = "new";
     this.receivers = [];
     this.localDescription = null;
+    // Un vrai peer connection expose toujours cet état. Sans lui, l'attente
+    // de collecte est ignorée — et ce test ne doit pas attendre 5 s pour rien.
+    this.iceGatheringState = "complete";
   }
   addTransceiver() {}
   getReceivers() {
     return this.receivers;
   }
   async createOffer() {
-    return { type: "offer", sdp: "OFFER" };
+    return { type: "offer", sdp: OFFER_LIKE };
   }
   async setLocalDescription(description) {
     this.localDescription = description;
