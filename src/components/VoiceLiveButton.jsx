@@ -202,6 +202,7 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
         <VoicePicker
           voices={voices}
           selected={selected}
+          accessToken={accessToken}
           onSelect={handleVoiceSelect}
           onClose={() => setPickerOpen(false)}
           loading={loading}

@@ -1140,8 +1140,12 @@ html, body { max-width: 100%; overflow-x: clip; }
   display: grid; place-items: center; font-size: 10px;
   background: none; border: 1px solid var(--border-strong); color: var(--text-2);
 }
-.voice-preview:hover { color: var(--accent-2); border-color: rgba(168, 85, 247, 0.6); }
-.voice-preview.is-disabled { color: var(--text-3); opacity: 0.45; border-style: dashed; cursor: default; }
+.voice-preview:hover:not(:disabled) { color: var(--accent-2); border-color: rgba(168, 85, 247, 0.6); }
+.voice-preview:disabled { color: var(--text-3); opacity: 0.45; border-style: dashed; cursor: not-allowed; }
+/* L'aperçu ouvre une vraie session : le délai est réel, il doit se voir. */
+.voice-preview.is-loading { color: var(--accent-2); border-color: rgba(168, 85, 247, 0.6); opacity: 1; }
+@keyframes voice-preview-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
+.voice-preview.is-loading { animation: voice-preview-pulse 1s ease-in-out infinite; }
 .voice-picker-footer {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding-top: 12px; border-top: 1px solid var(--border);

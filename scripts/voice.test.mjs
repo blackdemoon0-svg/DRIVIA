@@ -152,14 +152,69 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
   }
   pass("catalogue : chaque voix porte libellé, présentation, origine, état d'aperçu");
 
-  // Aucune voix n'est marquée « disponible en aperçu » sans fichier réel :
-  // annoncer un aperçu inexistant serait exactement le mensonge à éviter.
-  const withPreview = listVoices().filter((voice) => voice.previewAvailable);
-  for (const voice of withPreview) {
-    const file = path.join("public", "voices", `${voice.id}.mp3`);
-    assert.ok(existsSync(file), `aperçu annoncé pour ${voice.id} mais ${file} est absent`);
+  // Les aperçus ne sont plus des fichiers : ils sont produits par une vraie
+  // session GPT-Live (voir `api/voice-preview.ts`). Le contrat est donc que
+  // CHAQUE voix du catalogue peut être écoutée — et que la route qui le permet
+  // existe réellement, avec le bon modèle et la bonne voix.
+  //
+  // Ce qui reste interdit, et qui est vérifié plus bas : servir un fichier ou un
+  // échantillon d'un AUTRE modèle. Les voix de GPT-Live ne sont pas celles de la
+  // synthèse vocale, et un aperçu qui ne correspond pas à la voix est un mensonge.
+  for (const voice of listVoices()) {
+    assert.equal(
+      voice.previewAvailable,
+      false,
+      `${voice.id} : aucun fichier audio n'est livré, donc rien ne doit l'annoncer`,
+    );
   }
-  pass("catalogue : aucun aperçu annoncé sans fichier audio réel dans public/voices");
+  pass("catalogue : aucun fichier audio annoncé — les aperçus passent par une session réelle");
+
+  {
+    const routeFile = path.join("api", "voice-preview.ts");
+    assert.ok(existsSync(routeFile), "la route d'aperçu api/voice-preview.ts doit exister");
+    const route = readFileSync(routeFile, "utf8");
+    const configFile = path.join("api", "_previewConfig.ts");
+    assert.ok(existsSync(configFile), "la configuration d'aperçu doit exister");
+    const config = readFileSync(configFile, "utf8");
+
+    // La session d'aperçu DOIT utiliser le modèle Live et la voix de la
+    // conversation, sinon l'échantillon ne prouve rien sur la voix choisie.
+    assert.match(config, /LIVE_MODEL/, "la config d'aperçu utilise le modèle Live");
+    assert.match(config, /audio:\s*\{\s*output:\s*\{\s*voice:\s*voice\.id/, "la config d'aperçu envoie la voix demandée");
+    // On teste le CODE, pas les commentaires : le fichier explique justement en
+    // prose pourquoi il n'utilise PAS l'endpoint de synthèse, et cette
+    // explication nomme les modèles qu'il refuse.
+    const routeCode = route
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .split("\n")
+      .map((line) => line.split("//")[0])
+      .join("\n");
+    assert.ok(
+      !/tts-1|gpt-4o-mini-tts|\/audio\/speech/.test(routeCode),
+      "l'aperçu ne doit jamais appeler un autre modèle de synthèse",
+    );
+    assert.match(
+      routeCode,
+      /\/live\/sessions/,
+      "l'aperçu négocie une vraie session Live",
+    );
+    // Une session facturée doit être bornée et refermée.
+    assert.match(route, /PROVIDER_TIMEOUT_MS/, "l'appel fournisseur est borné");
+    pass("aperçus : session GPT-Live réelle, modèle et voix de la conversation, jamais un autre TTS");
+
+    // Le client d'aperçu : borné, refermé, sans secret, et il ne laisse pas une
+    // session ouverte à facturer du silence.
+    const hookFile = path.join("src", "lib", "useVoicePreview.js");
+    assert.ok(existsSync(hookFile), "le hook d'aperçu doit exister");
+    const hook = readFileSync(hookFile, "utf8");
+    assert.match(hook, /MAX_SAMPLE_MS/, "la durée d'écoute est bornée");
+    assert.match(hook, /teardown\(\)/, "la session est refermée");
+    assert.match(hook, /revokeObjectURL/, "les blobs audio sont libérés");
+    assert.match(hook, /SILENCE_TIMEOUT_MS/, "un silence anormal ne facture pas indéfiniment");
+    assert.ok(!/api\.openai\.com/.test(hook), "le navigateur n'appelle jamais OpenAI directement");
+    assert.ok(!/sk-/.test(hook), "aucune clé dans le client");
+    pass("aperçus : client borné, session refermée, blobs libérés, aucun secret");
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1703,6 +1758,7 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
   assert.deepEqual(apiFiles.sort(), [
     "voice-end.ts",
     "voice-heartbeat.ts",
+    "voice-preview.ts",
     "voice-profiles.ts",
     "voice-session.ts",
   ]);
@@ -1710,7 +1766,7 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
     const source = readFileSync(new URL(`../api/${file}`, import.meta.url), "utf8");
     assert.match(source, /export default async function handler/, `${file} exporte un handler par défaut`);
   }
-  pass("périmètre : trois routes vocales, chacune avec un handler par défaut");
+  pass("périmètre : quatre routes vocales, chacune avec un handler par défaut");
 
   // `_liveConfig.ts` n'est pas une route : le préfixe souligné le retire du routage Vercel.
   assert.ok(existsSync(new URL("../api/_liveConfig.ts", import.meta.url)));

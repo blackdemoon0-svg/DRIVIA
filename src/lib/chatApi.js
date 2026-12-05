@@ -303,3 +303,22 @@ export function voiceErrorMessage(error) {
   if (code === 'invalid_offer') return 'La connexion audio n’a pas pu être préparée. Réessayez.'
   return error?.message || 'La conversation vocale est momentanément indisponible.'
 }
+
+/**
+ * Ouvre une session GPT-Live pour ENTENDRE une voix, pas pour lui parler.
+ *
+ * Le serveur négocie une vraie session avec le modèle et la voix de la
+ * conversation : l'échantillon est donc exactement la voix qu'on choisit. Rien
+ * n'est simulé, et aucun fichier audio n'est servi — voir `api/voice-preview.ts`.
+ *
+ * Pas de jeton requis : un aperçu doit fonctionner AVANT d'avoir une formule,
+ * c'est précisément à ce moment qu'on choisit sa voix.
+ */
+export async function fetchVoicePreviewSdp(voiceId, sdp, options = {}) {
+  return voiceRequest('/api/voice-preview', {
+    method: 'POST',
+    accessToken: options.accessToken ?? null,
+    body: { voice: voiceId, sdp },
+    signal: options.signal,
+  })
+}
