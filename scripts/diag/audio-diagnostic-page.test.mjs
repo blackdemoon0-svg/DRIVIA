@@ -134,6 +134,26 @@ const render = async () => {
     ? ok("AUCUN appel à /api/voice-preview au chargement")
     : ko(`${state.previewCalls} appel(s) payant(s) sans clic !`);
 
+  // Les cinq preuves doivent être RENDUES, chacune nommée. Sans cela, la page
+  // pourrait exister, se monter, et ne rien dire d'utile : c'est exactement le
+  // reproche fait aux diagnostics précédents.
+  const preuves = [
+    ["Connexion WebRTC établie", "niveau 1 · connexion"],
+    ["Piste audio distante", "niveau 2 · piste"],
+    ["Données audio réellement reçues", "niveau 3 · données"],
+    ["Signal audio non nul", "niveau 4 · signal"],
+    ["Lecture effective", "niveau 5 · lecture"],
+  ];
+  for (const [libelle, nom] of preuves) {
+    text.includes(libelle) ? ok(`preuve rendue : ${nom}`) : ko(`preuve absente : ${nom} (${libelle})`);
+  }
+  /Piste d’entrée\s*:/.test(text)
+    ? ok("la piste d'entrée silencieuse est affichée")
+    : ko("la piste d'entrée n'est pas affichée");
+  /aucun microphone n’est utilisé/i.test(text)
+    ? ok("l'absence de microphone est affirmée à l'écran")
+    : ko("l'absence de microphone n'est pas dite");
+
   tree.unmount();
 }
 
@@ -174,5 +194,51 @@ const render = async () => {
   tree.unmount();
 }
 
-console.log(`\n  ${fail === 0 ? "✅" : "❌"} ${pass}/${pass + fail} — page réelle montée dans un DOM`);
+
+
+
+// ── La ROUTE elle-même : servie, et pas seulement le composant ──
+//
+// Un composant peut exister, se monter, et n'être joignable par aucune URL. Une
+// page de diagnostic inaccessible est un diagnostic qui n'existe pas : c'est
+// précisément le doute à lever ici. On vérifie donc les deux maillons qui font
+// la route : la réécriture Vercel et le point d'entrée du code.
+{
+  const fs = await import("node:fs/promises");
+  const lire = (chemin) => fs.readFile(new URL(chemin, import.meta.url), "utf8");
+
+  const vercel = JSON.parse(await lire("../../vercel.json"));
+  const reecritures = Array.isArray(vercel.rewrites) ? vercel.rewrites : [];
+  const versIndex = reecritures.filter((r) => r.destination === "/index.html").map((r) => r.source);
+  versIndex.includes("/diagnostic-audio")
+    ? ok("/diagnostic-audio est réécrit vers index.html")
+    : ko(`réécriture absente — sources : ${versIndex.join(", ") || "aucune"}`);
+  versIndex.includes("/diagnostic-audio/")
+    ? ok("/diagnostic-audio/ (barre finale) est aussi réécrit")
+    : ko("la variante avec barre finale renverrait 404");
+
+  const app = await lire("../../src/App.jsx");
+  /pathname\.startsWith\('\/diagnostic-audio'\)/.test(app)
+    ? ok("App.jsx reconnaît le chemin /diagnostic-audio")
+    : ko("App.jsx ne décide pas la vue d'après le chemin");
+  /view === 'diagnostic'/.test(app) && /<AudioDiagnostic/.test(app)
+    ? ok("la vue diagnostic monte bien AudioDiagnostic")
+    : ko("la vue diagnostic n'est pas rendue");
+  /import AudioDiagnostic from/.test(app)
+    ? ok("AudioDiagnostic est importé par App.jsx")
+    : ko("AudioDiagnostic n'est pas importé");
+
+  // La page ne doit exiger AUCUNE variable d'environnement pour s'ouvrir : elle
+  // s'appuie sur la session de l'utilisateur. Un visiteur non connecté voit un
+  // refus explicite, pas une page blanche ni une erreur 500.
+  const composant = await lire("../../src/components/AudioDiagnostic.jsx");
+  /if \(!user\)/.test(composant)
+    ? ok("sans session : refus explicite, pas une erreur")
+    : ko("aucune garde d'authentification lisible");
+  /réservée aux comptes connectés/.test(composant)
+    ? ok("le refus dit pourquoi la page est réservée")
+    : ko("le refus ne s'explique pas");
+}
+
+console.log(`\n  ${fail === 0 ? "✅" : "❌"} ${pass}/${pass + fail} — page réelle montée dans un DOM, route servie`);
 process.exit(fail === 0 ? 0 : 1);
