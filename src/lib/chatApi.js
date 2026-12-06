@@ -311,8 +311,12 @@ export async function heartbeatVoiceSession({ sessionId, accessToken, signal } =
 export function voiceErrorMessage(error) {
   const code = error?.code ?? null
   if (code === 'auth_required' || error?.status === 401) return 'Connectez-vous à VEYVRO pour utiliser la voix.'
+  // Le mode vocal est désormais ouvert à toutes les formules : ce refus ne décrit
+  // plus une exclusivité tarifaire, seulement une formule sans droit vocal
+  // exploitable (moins d'une minute par jour). Le message ne cite donc plus de
+  // formules par leur nom — il en aurait nommé de trop.
   if (code === 'voice_not_in_plan')
-    return "La conversation vocale fait partie des formules VEYVRO Plus et Pro."
+    return "Votre formule n'inclut pas de conversation vocale."
   if (code === 'voice_minutes_exhausted')
     return `Vous avez atteint votre quota vocal du jour${error?.limitMinutes ? ` (${error.limitMinutes} min)` : ''}. Il revient à minuit UTC.`
   if (code === 'voice_unavailable')

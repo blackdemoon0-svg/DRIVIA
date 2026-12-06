@@ -5,6 +5,7 @@ import {
   IdentityUnavailableError,
 } from "../server/access.js";
 import { limitsFor } from "../src/lib/planLimits.js";
+import { planGrantsVoice } from "../server/quotas.js";
 import { DEFAULT_VOICE_ID, listVoices, publicVoice, resolveVoice } from "../server/ai/voiceCatalog.js";
 
 /**
@@ -165,18 +166,26 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   }
 
   if (request.method === "GET") {
-    // `voiceMinutesPerDay` is exposed so the browser can hide the Live button
-    // for a plan with no voice allowance, instead of offering a control whose
-    // only outcome is a server-side refusal. It is the plan's limit, not an
-    // allowance already spent — the spend stays server-side and is never
-    // mirrored here, so a stale client cannot gain anything by ignoring it.
+    // `voiceMinutesPerDay` is exposed so the browser can reflect the real
+    // allowance: the Live control is disabled only when the plan grants no
+    // session at all. It is the plan's limit, not an allowance already spent —
+    // the spend stays server-side and is never mirrored here, so a stale client
+    // cannot gain anything by ignoring it.
+    //
+    // Every plan now grants Voice Live, Découverte included, so on a healthy
+    // account this number is always positive. `planGrantsVoice` is still the
+    // thing that decides, rather than the raw `=== 0` test: it encodes the
+    // 60-second reservation floor below which a session cannot actually open.
     const access = await authorizeRequest(authorization).catch(() => null);
     const voiceMinutesPerDay = access?.ok ? limitsFor(access.plan).voiceMinutesPerDay : null;
+    const voiceGranted =
+      typeof voiceMinutesPerDay === "number" ? planGrantsVoice(voiceMinutesPerDay) : null;
     return response.status(200).json({
       defaultVoice: DEFAULT_VOICE_ID,
       voices: catalogue,
       selected: readStoredVoice(identity.metadata) ?? DEFAULT_VOICE_ID,
       voiceMinutesPerDay,
+      voiceGranted,
     });
   }
 

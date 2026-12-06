@@ -24,6 +24,7 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
     error: preferenceError,
     choose,
     voiceMinutesPerDay,
+    voiceGranted,
   } = useVoicePreference({
     session,
     accessToken,
@@ -85,17 +86,20 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
     }
   }
 
-  // Une formule sans voix GARDE le bouton, mais inactif.
+  // Le mode vocal est ouvert à TOUTES les formules, Découverte comprise ; la
+  // formule ne décide plus que de la durée autorisée. Ce drapeau ne désactive
+  // donc plus rien dans le cas normal : il ne s'arme que si le serveur annonce
+  // explicitement l'absence de droit vocal (moins d'une minute par jour, sous le
+  // plancher de réservation de 60 s — un cas anormal, jamais une formule).
   //
-  // Le masquer faisait disparaître l'option sans explication : l'utilisateur ne
-  // pouvait pas savoir que sa formule n'inclut pas la voix, ni qu'une formule
-  // supérieure la débloque. Désactiver ne change rien côté API — le serveur
-  // refusait déjà avant tout appel au fournisseur — c'est uniquement l'interface
-  // qui cesse de mentir par omission.
+  // La décision appartient au serveur (`voiceGranted`), pour que le bouton n'ait
+  // pas sa propre règle à tenir à jour. `voiceMinutesPerDay` reste lu en repli
+  // pour les réponses antérieures à ce champ.
   //
-  // `null` = limite encore inconnue (réponse en vol, ou compte sans jeton) : on
+  // `null` = droit encore inconnu (réponse en vol, ou compte sans jeton) : on
   // laisse alors le bouton dans son état par défaut, et le serveur tranche.
-  const noVoiceAllowance = voiceMinutesPerDay === 0
+  const noVoiceAllowance =
+    voiceGranted === false || (voiceGranted === null && voiceMinutesPerDay === 0)
   if (!enabled) return null
 
   const live = status === 'live'

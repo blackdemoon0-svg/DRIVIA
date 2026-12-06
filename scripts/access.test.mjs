@@ -199,8 +199,10 @@ function restore() {
     attachments: false,
     quoteAnalysis: true,
     requestsPerMinute: 10,
-    // Voix : absente de la formule gratuite (refus avant tout appel fournisseur).
-    voiceMinutesPerDay: 0,
+    // Voix : INCLUSE, comme dans toutes les formules. La formule gratuite décide
+    // de la durée (10 min), plus de l'accès. Tous les autres quotas de cette
+    // ligne sont inchangés — 15 messages, 1 analyse de devis, 10 requêtes/min.
+    voiceMinutesPerDay: 10,
   });
   assert.deepEqual(PLAN_LIMITS.plus, {
     messagesPerDay: 200,

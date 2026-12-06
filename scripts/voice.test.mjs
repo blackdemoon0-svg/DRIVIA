@@ -42,7 +42,7 @@ import {
 } from "../server/ai/voiceCatalog.ts";
 import { buildLiveSessionConfig, buildSessionInput } from "../api/_liveConfig.ts";
 import VEYVRO_SYSTEM_PROMPT from "../server/veyvroSystemPrompt.ts";
-import { VOICE_MIN_RESERVATION_SECONDS, consumeQuota, readQuotaUsage, resetQuotas } from "../server/quotas.ts";
+import { VOICE_MIN_RESERVATION_SECONDS, consumeQuota, planGrantsVoice, readQuotaUsage, resetQuotas } from "../server/quotas.ts";
 import * as voiceUsage from "../server/voiceUsage.ts";
 import { mergeVoiceHistory } from "../src/lib/useVoiceLive.js";
 import { createVoiceStoreStub } from "./voice-store.stub.mjs";
@@ -799,10 +799,33 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
 // 4. Quota vocal : champ du système existant, réservation, règlement
 // ---------------------------------------------------------------------------
 {
-  assert.equal(PLAN_LIMITS.decouverte.voiceMinutesPerDay, 0);
+  // Le mode vocal est ouvert à TOUTES les formules. La formule ne décide plus
+  // QUE la durée : aucune ligne du catalogue ne vaut 0.
+  for (const plan of ["decouverte", "plus", "pro"]) {
+    assert.ok(
+      PLAN_LIMITS[plan].voiceMinutesPerDay > 0,
+      `${plan} doit accorder des minutes vocales, pas 0`,
+    );
+  }
+  assert.equal(PLAN_LIMITS.decouverte.voiceMinutesPerDay, 10);
   assert.equal(PLAN_LIMITS.plus.voiceMinutesPerDay, 10);
   assert.equal(PLAN_LIMITS.pro.voiceMinutesPerDay, 30);
-  pass("quota : voiceMinutesPerDay = 0 / 10 / 30 selon la formule");
+  pass("quota : voiceMinutesPerDay = 10 / 10 / 30 — aucune formule sans voix (Découverte incluse)");
+
+  // Aucun droit vocal n'est en dessous du plancher de réservation : sous 60 s, la
+  // base refuserait la session avec `voice_minutes_exhausted`, et l'accès serait
+  // théorique. C'est la borne qui rend la promesse « toutes les formules » vraie.
+  for (const plan of ["decouverte", "plus", "pro"]) {
+    assert.ok(
+      planGrantsVoice(PLAN_LIMITS[plan].voiceMinutesPerDay),
+      `${plan} doit franchir le plancher de réservation de 60 s`,
+    );
+  }
+  pass("quota : chaque formule franchit le plancher de réservation — l'accès est réellement utilisable");
+  assert.equal(planGrantsVoice(0), false, "0 minute ne donne aucun droit");
+  assert.equal(planGrantsVoice(0.5), false, "30 s ne donne aucun droit : sous le plancher");
+  assert.equal(planGrantsVoice(1), true, "1 minute suffit tout juste");
+  pass("quota : le plancher de 60 s est la seule frontière du droit vocal");
 
   const existing = ["messagesPerDay", "quoteAnalysesPerDay", "requestsPerMinute", "attachments", "quoteAnalysis"];
   for (const plan of ["decouverte", "plus", "pro"]) {
@@ -846,13 +869,33 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
       fetchImpl: store.fetch,
     });
 
-  // Formule sans voix : refus avant tout appel fournisseur, sans rien écrire.
+  // Le garde-fou de la base subsiste : un droit nul est refusé avant tout appel
+  // fournisseur, sans rien écrire. Aucune formule ne produit plus ce 0 — c'est
+  // désormais une protection contre une régression de configuration, pas une
+  // exclusivité tarifaire.
   const refused = await reserve(USER, 0);
   assert.equal(refused.ok, false);
   assert.equal(refused.kind, "voice_not_in_plan");
   assert.equal(refused.limitSeconds, 0);
   assert.equal(store.reserved(USER), 0, "un refus n'écrit aucune réservation");
-  pass("quota : la formule Découverte est refusée (voice_not_in_plan), sans rien réserver");
+  pass("garde-fou : un droit vocal nul est toujours refusé, sans rien réserver");
+
+  // Découverte réserve bel et bien ses 10 minutes : c'est le cœur de la demande.
+  //
+  // Sur un compte DISTINCT de `USER` : la réservation ci-dessus a ouvert une vraie
+  // session sur `USER`, et le verrou « une seule session à la fois » refuserait
+  // légitimement la suivante. Ce refus-là est une protection anti-abus, pas un
+  // droit de formule — le confondre avec un blocage tarifaire ferait perdre de vue
+  // ce que ce test doit prouver.
+  // Compte dédié : `USER` et `OTHER` servent à d'autres assertions plus bas, et
+  // leur ouvrir une session ici fausserait leurs mesures. Un compte neuf isole
+  // exactement ce que l'on veut prouver — le droit vocal de la formule gratuite.
+  const GRATUIT = "77777777-6666-4555-8444-333333333333";
+  const decouverte = await reserve(GRATUIT, PLAN_LIMITS.decouverte.voiceMinutesPerDay * 60);
+  assert.equal(decouverte.ok, true, "Découverte obtient une session");
+  assert.equal(decouverte.reservedSeconds, 600, "ses 10 minutes sont réservées");
+  assert.equal(store.reserved(GRATUIT), 600, "réservées réellement, pas offertes");
+  pass("quota : Découverte réserve 10 minutes — la formule ne bloque plus la voix");
 
   // LE DÉFAUT CORRIGÉ : la réservation est le crédit restant, pas un forfait.
   const plus = await reserve(USER, 600);
@@ -1293,7 +1336,7 @@ function proPlan() {
   return [{ user_id: USER, plan: "pro", status: "active", current_period_ends_at: days(20) }];
 }
 
-/** Formule gratuite : 0 minute de voix — le bouton Live doit disparaître. */
+/** Formule gratuite : elle a désormais la voix, avec 10 minutes par jour. */
 function decouvertePlan() {
   return [{ user_id: USER, plan: "decouverte", status: "active", current_period_ends_at: days(20) }];
 }
@@ -1405,16 +1448,17 @@ function decouvertePlan() {
 
 
 
-  // Formule sans voix (Découverte) : refus 403 sans appel fournisseur.
+  // Découverte : la formule gratuite ouvre une session, comme les autres.
   {
     resetQuotas();
     const calls = installStub({ rows: [] });
     const out = await callSession();
-    assert.equal(out.status, 403);
-    assert.equal(out.body.code, "voice_not_in_plan");
-    assert.equal(calls.live.length, 0, "un refus de formule ne coûte rien au fournisseur");
-    assert.equal(calls.store.reserved(USER) + calls.store.consumed(USER), 0);
-    pass("/api/voice-session : Découverte refusée en 403, sans appel fournisseur ni quota consommé");
+    assert.equal(out.status, 201, "Découverte n'est plus refusée");
+    assert.equal(calls.live.length, 1, "la session atteint bien le fournisseur");
+    assert.equal(out.body.quota.limitMinutes, 10, "10 minutes accordées à Découverte");
+    assert.equal(out.body.quota.maxSessionSeconds, 600);
+    assert.equal(calls.store.reserved(USER), 600, "ses 10 minutes sont réservées, pas offertes");
+    pass("/api/voice-session : Découverte ouvre une session de 10 minutes (plus de 403)");
   }
 
   // Session réussie : 201, voix demandée transmise, SDP relayé, clé jamais exposée.
@@ -2112,19 +2156,18 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
       "la limite vocale de la formule Pro est annoncée (30 min)",
     );
     assert.equal(typeof out.body.voiceMinutesPerDay, "number");
+    assert.equal(out.body.voiceGranted, true, "Pro a le droit vocal");
     pass("/api/voice-profiles : la limite vocale de la formule est annoncée (pro = 30)");
   }
 
-  // Une formule sans voix annonce 0 — c'est ce zéro qui pilote le masquage.
+  // Découverte annonce désormais son VRAI quota : 10 minutes, et un droit actif.
+  // C'est ce couple qui rend le bouton Live utilisable sur la formule gratuite.
   {
     installStub({ rows: decouvertePlan() });
     const out = await callProfiles({ token: TOKEN });
-    assert.equal(
-      out.body.voiceMinutesPerDay,
-      0,
-      "Découverte annonce 0 minute : le bouton Live sera désactivé",
-    );
-    pass("/api/voice-profiles : Découverte annonce 0 minute → bouton Live désactivé");
+    assert.equal(out.body.voiceMinutesPerDay, 10, "Découverte annonce 10 minutes");
+    assert.equal(out.body.voiceGranted, true, "le serveur déclare le droit vocal ouvert");
+    pass("/api/voice-profiles : Découverte annonce 10 minutes et voiceGranted=true");
   }
 
   // Un visiteur anonyme ne reçoit aucune limite : le bouton n'est pas rendu
@@ -2402,17 +2445,16 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
 
   const planRow = (plan) => [{ user_id: USER, plan, status: "active", current_period_ends_at: days(20) }];
 
-  // Découverte : refus explicite, aucun appel fournisseur, message compréhensible.
+  // Découverte : accès complet, 10 minutes, aucun message d'exclusivité.
   {
     resetQuotas();
     const calls = installStub({ rows: [] });
     const out = await callSession();
-    assert.equal(out.status, 403);
-    assert.equal(out.body.code, "voice_not_in_plan");
-    assert.equal(out.body.limit, 0);
-    assert.match(out.body.error, /Plus et Pro/);
-    assert.equal(calls.live.length, 0, "aucun coût fournisseur pour un refus de formule");
-    pass("formules : Découverte refusée, message explicite, zéro coût");
+    assert.equal(out.status, 201, "Découverte a accès au mode vocal");
+    assert.equal(out.body.quota.limitMinutes, 10);
+    assert.equal(out.body.quota.maxSessionSeconds, 600);
+    assert.equal(calls.live.length, 1, "la session atteint le fournisseur");
+    pass("formules : Découverte ouvre une session de 10 minutes, comme Plus");
   }
 
   // Plus : 10 minutes annoncées et appliquées.
@@ -2441,39 +2483,57 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
     pass("formules : Pro ouvre une session avec 30 minutes");
   }
 
-  // Abonnement expiré : les droits payants sont retirés, donc la voix aussi.
+  // Abonnement expiré : les droits payants sont retirés, la voix ne l'est plus.
+  // L'ancien client redevient un compte Découverte — et Découverte a la voix.
   {
     resetQuotas();
     installStub({
       rows: [{ user_id: USER, plan: "pro", status: "active", current_period_ends_at: days(-1) }],
     });
     const out = await callSession();
-    assert.equal(out.status, 403);
-    assert.equal(out.body.code, "voice_not_in_plan");
-    assert.equal(out.body.plan, "decouverte", "un abonnement expiré retombe sur Découverte");
-    pass("formules : abonnement expiré → voix refusée, quota Découverte appliqué");
+    assert.equal(out.status, 201, "un abonnement expiré garde l'accès vocal");
+    // Un 201 ne renvoie pas `plan` : c'est le QUOTA accordé qui dit quelle
+    // formule a été retenue. 10 et non 30 prouve la retombée sur Découverte.
+    assert.equal(
+      out.body.quota.limitMinutes,
+      10,
+      "il reçoit le quota Découverte (10 min), pas celui de Pro (30)",
+    );
+    assert.equal(out.body.quota.maxSessionSeconds, 600);
+    pass("formules : abonnement expiré → Découverte, 10 minutes et non 30");
   }
 
-  // Abonnement en pause : même traitement.
+  // Abonnement en pause : même traitement, et la différence de quota prouve que
+  // la formule est bien relue — l'accès est universel, le plafond ne l'est pas.
   {
     resetQuotas();
     installStub({
       rows: [{ user_id: USER, plan: "plus", status: "paused", current_period_ends_at: days(20) }],
     });
     const out = await callSession();
-    assert.equal(out.status, 403);
-    pass("formules : abonnement en pause → voix refusée");
+    assert.equal(out.status, 201, "un abonnement en pause garde l'accès vocal");
+    assert.equal(out.body.quota.limitMinutes, 10, "quota Découverte, pas celui de Plus");
+    pass("formules : abonnement en pause → accès vocal conservé via Découverte");
   }
 
-  // Un abonnement appartenant à quelqu'un d'autre ne donne aucun droit.
+  // Un abonnement appartenant à quelqu'un d'autre ne donne aucun droit PAYANT.
+  //
+  // La voix, elle, est ouverte à tous : le compte ouvre donc une session — mais
+  // avec le quota Découverte. C'est là que se lit l'isolation désormais : 10
+  // minutes et non 30. Accorder 30 reviendrait à honorer la ligne d'autrui.
   {
     resetQuotas();
     installStub({
       rows: [{ user_id: OTHER, plan: "pro", status: "active", current_period_ends_at: days(20) }],
     });
     const out = await callSession();
-    assert.equal(out.status, 403, "la ligne d'un autre compte ne donne pas la voix");
-    pass("formules : la ligne d'un autre compte ne donne aucun droit vocal");
+    assert.equal(out.status, 201);
+    assert.equal(
+      out.body.quota.limitMinutes,
+      10,
+      "la ligne d'un autre compte ne donne pas les 30 minutes de Pro",
+    );
+    pass("formules : la ligne d'un autre compte ne donne aucun droit payant (10 min, pas 30)");
   }
 
   // Choisir une voix reste possible sans formule payante : l'interface doit
@@ -2998,6 +3058,64 @@ globalThis.fetch = originalFetch;
     );
     pass("client : session.close envoyé, et le battement de cœur obéit au serveur");
   }
+}
+
+
+// ---------------------------------------------------------------------------
+// 11. Toutes les formules accèdent au mode vocal — la demande, vérifiée
+// ---------------------------------------------------------------------------
+//
+// Cette section est volontairement REDONDANTE avec la section 10 : elle énumère
+// les formules une par une, à travers la vraie route, et échoue si une seule
+// perd l'accès. C'est le filet qui empêche un retour en arrière silencieux —
+// réintroduire une exclusivité tarifaire fera tomber ce bloc, quel que soit
+// l'endroit où elle aurait été réintroduite.
+{
+  applyEnv();
+
+  const FORMULES = [
+    { plan: "decouverte", minutes: 10, libelle: "Découverte (gratuit)" },
+    { plan: "plus", minutes: 10, libelle: "Plus" },
+    { plan: "pro", minutes: 30, libelle: "Pro" },
+  ];
+
+  for (const { plan, minutes, libelle } of FORMULES) {
+    resetQuotas();
+    const calls = installStub({
+      rows: [{ user_id: USER, plan, status: "active", current_period_ends_at: days(20) }],
+    });
+    const out = await callSession();
+
+    assert.equal(out.status, 201, `${libelle} doit pouvoir ouvrir une session vocale`);
+    assert.notEqual(out.body.code, "voice_not_in_plan", `${libelle} ne doit jamais être refusée par sa formule`);
+    assert.equal(out.body.quota.limitMinutes, minutes, `${libelle} reçoit ${minutes} minutes`);
+    assert.equal(out.body.quota.maxSessionSeconds, minutes * 60);
+    assert.equal(calls.live.length, 1, `${libelle} atteint réellement le fournisseur`);
+    assert.equal(
+      calls.store.reserved(USER),
+      minutes * 60,
+      `${libelle} réserve ses minutes : l'accès n'est pas une exemption de quota`,
+    );
+    pass(`accès : ${libelle} ouvre une session de ${minutes} minutes`);
+  }
+
+  // La gratuité ne devient pas un contournement : payer donne PLUS de minutes,
+  // pas l'accès. C'est exactement la distinction que la demande exigeait.
+  assert.ok(
+    PLAN_LIMITS.pro.voiceMinutesPerDay > PLAN_LIMITS.decouverte.voiceMinutesPerDay,
+    "Pro doit conserver un avantage de durée sur Découverte",
+  );
+  pass("accès : payer apporte plus de minutes, pas le droit lui-même");
+
+  // Et aucune formule ne peut être ajoutée sans droit vocal, aujourd'hui ou plus
+  // tard : c'est une propriété de la table, pas une liste que l'on maintient.
+  for (const plan of Object.keys(PLAN_LIMITS)) {
+    assert.ok(
+      planGrantsVoice(PLAN_LIMITS[plan].voiceMinutesPerDay),
+      `la formule ${plan} doit franchir le plancher de réservation`,
+    );
+  }
+  pass("accès : aucune formule de la table ne peut rester sans droit vocal exploitable");
 }
 
 restoreEnv();

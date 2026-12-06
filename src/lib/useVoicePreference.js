@@ -47,6 +47,11 @@ export function useVoicePreference({ session, accessToken }) {
   // Limite de la formule, pas une consommation : `null` tant qu'elle est inconnue,
   // pour ne jamais masquer un bouton sur une simple absence de réponse.
   const [voiceMinutesPerDay, setVoiceMinutesPerDay] = useState(null)
+  // Décision du SERVEUR sur le droit vocal, pour que le bouton n'ait pas sa
+  // propre règle. `null` = pas encore annoncée : le bouton reste actif et le
+  // serveur tranche. Toutes les formules ont désormais ce droit, Découverte
+  // comprise — ce champ ne sert donc qu'à refléter un cas anormal.
+  const [voiceGranted, setVoiceGranted] = useState(null)
 
   useEffect(() => {
     let cancelled = false
@@ -59,6 +64,7 @@ export function useVoicePreference({ session, accessToken }) {
         setVoiceMinutesPerDay(
           typeof payload?.voiceMinutesPerDay === 'number' ? payload.voiceMinutesPerDay : null
         )
+        setVoiceGranted(typeof payload?.voiceGranted === 'boolean' ? payload.voiceGranted : null)
         // Le compte gagne sur le cache : c'est lui qui fait autorité.
         const fromAccount = payload?.selected
         if (fromAccount) {
@@ -115,5 +121,15 @@ export function useVoicePreference({ session, accessToken }) {
     [selected, voices]
   )
 
-  return { voices, selected, current, loading, saving, error, choose, voiceMinutesPerDay }
+  return {
+    voices,
+    selected,
+    current,
+    loading,
+    saving,
+    error,
+    choose,
+    voiceMinutesPerDay,
+    voiceGranted,
+  }
 }

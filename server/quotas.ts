@@ -262,6 +262,33 @@ export function resetQuotas(): void {
 export const VOICE_MIN_RESERVATION_SECONDS = 60;
 
 /**
+ * Does this plan grant Voice Live at all?
+ *
+ * Kept as ONE named predicate rather than a scattered `=== 0` test, because the
+ * rule it encodes is a product decision that has already changed once: Voice
+ * Live used to be reserved for Plus and Pro, and is now part of every plan —
+ * Découverte included. The plan decides HOW LONG an account may speak, never
+ * WHETHER it may.
+ *
+ * The threshold is the reservation floor, not zero. `voice_reserve` refuses any
+ * reservation under `VOICE_MIN_RESERVATION_SECONDS` with
+ * `voice_minutes_exhausted`, so an allowance of 1-59 seconds would leave the
+ * account unable to open a session while looking entitled. Below one minute the
+ * feature is, in practice, unavailable — and saying so here stops the interface
+ * from offering a button the server would always refuse.
+ *
+ * This predicate does not relax anything else: authentication, the daily
+ * allowance, the one-session lock and the rate limits are unchanged.
+ */
+export function planGrantsVoice(minutesPerDay: number): boolean {
+  return (
+    typeof minutesPerDay === "number" &&
+    Number.isFinite(minutesPerDay) &&
+    minutesPerDay * 60 >= VOICE_MIN_RESERVATION_SECONDS
+  );
+}
+
+/**
  * How long a RESERVATION may sit unused before it is released.
  *
  * Five minutes, and deliberately short. It covers the SDP exchange (up to 20 s

@@ -42,6 +42,17 @@ export type PlanLimits = {
    * Voice Live minutes per UTC day. `0` means the feature is not part of the
    * plan at all: the route refuses it before contacting the provider.
    *
+   * **Every plan has an allowance, including Découverte.** Voice Live is part of
+   * the offer, not a paid privilege: the plan decides HOW LONG you may speak, it
+   * no longer decides WHETHER you may. A free account is therefore never refused
+   * on its plan name — only on the allowance it has left.
+   *
+   * The floor is not zero and cannot be: the reservation guard in
+   * `voice_reserve` refuses anything under `VOICE_MIN_RESERVATION_SECONDS`
+   * (60 s), so an allowance below one minute would leave the account blocked
+   * even with a positive number. One minute is the smallest value that actually
+   * opens a session.
+   *
    * Minutes, not sessions: a Live session is billed by duration (0.05 $/min
    * active), so the allowance has to be expressed in the same unit as the cost.
    */
@@ -61,7 +72,11 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = {
     attachments: false,
     quoteAnalysis: true,
     requestsPerMinute: 10,
-    voiceMinutesPerDay: 0,
+    // Voice is open to the free plan too. 10 minutes is exactly the Plus
+    // allowance: the plan still limits the duration, it no longer denies the
+    // feature. Everything else on this row is untouched — the free plan keeps
+    // its 15 messages, its 1 quote analysis and its 10 requests/minute.
+    voiceMinutesPerDay: 10,
   },
   plus: {
     messagesPerDay: 200,
