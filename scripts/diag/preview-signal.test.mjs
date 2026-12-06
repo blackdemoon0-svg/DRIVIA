@@ -40,6 +40,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { JSDOM } from "jsdom";
 
+import { createSilentInputTrack, inputTrackState } from "../../src/lib/silentInput.js";
 import {
   classifyPreviewSignal,
   classifyProviderEvents,
@@ -271,6 +272,12 @@ console.log("\n─── 5. Le corps envoyé au fournisseur AMORCE la parole ─
   check("chaque voix du catalogue reçoit une amorce non vide", toutes, `${LIVE_VOICES.length} voix`);
 }
 
+// React et son moteur de rendu, installés une seule fois pour tout le fichier.
+const nodeRequire = createRequire(import.meta.url);
+const React = nodeRequire("react");
+const TestRenderer = nodeRequire("react-test-renderer");
+globalThis.React = React;
+
 /**
  * Appelle la VRAIE route `/api/voice-preview` et renvoie le corps qu'elle envoie
  * au fournisseur.
@@ -365,6 +372,138 @@ const SDP_REPONSE =
     "a=sendonly",
   ].join("\r\n") + "\r\n";
 
+/**
+ * Un aperçu où le FOURNISSEUR PARLE (simulé au niveau transport).
+ *
+ * On injecte `session.output_transcript.delta` sur le canal, comme le ferait le
+ * fournisseur, puis on vérifie que la session reste ouverte le temps de la
+ * parole et se referme ensuite — au lieu de couper à 6 s fixes.
+ */
+async function lancerAvecParole() {
+  const etat = { canalOuvert: false, fermetures: 0, fermetureApresParole: false };
+  let canal = null;
+  let horloge = 0;
+
+  class CtxSimule {
+    constructor() { this.state = "running"; }
+    async resume() {}
+    createMediaStreamDestination() {
+      const track = { kind: "audio", readyState: "live", muted: false, stop() {} };
+      return { stream: { getAudioTracks: () => [track] } };
+    }
+    createOscillator() { return { frequency: { value: 0 }, connect() {}, disconnect() {}, start() {}, stop() {} }; }
+    createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+    async close() {}
+  }
+
+  class AudioSimule {
+    constructor() { this.srcObject = null; this.paused = true; this.volume = 1; this.muted = false; this.currentTime = 0; }
+    play() {
+      if (this.srcObject === null) return Promise.reject(Object.assign(new Error("x"), { name: "NotSupportedError" }));
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() { this.paused = true; }
+  }
+
+  class CanalSimule {
+    constructor() { this.ecouteurs = {}; canal = this; }
+    addEventListener(type, fn) {
+      (this.ecouteurs[type] ??= []).push(fn);
+      if (type === "open") {
+        etat.canalOuvert = true;
+        setTimeout(() => fn(), 0);
+      }
+    }
+    emettre(charge) {
+      for (const fn of this.ecouteurs.message ?? []) fn({ data: JSON.stringify(charge) });
+    }
+  }
+
+  class PeerSimule {
+    constructor() { this.connectionState = "new"; this.receivers = []; }
+    addTransceiver() { return { sender: { async replaceTrack() {} } }; }
+    getReceivers() { return this.receivers; }
+    createDataChannel() { return new CanalSimule(); }
+    async createOffer() { return { type: "offer", sdp: SDP_PREVIEW }; }
+    async setLocalDescription(d) { this.localDescription = d; }
+    async setRemoteDescription() {
+      this.connectionState = "connected";
+      this.onconnectionstatechange?.();
+      const piste = { kind: "audio", readyState: "live", muted: false };
+      this.receivers = [{ track: piste }];
+      setTimeout(() => this.ontrack?.({ streams: [{ getAudioTracks: () => [piste] }] }), 0);
+    }
+    async getStats() {
+      horloge += 1;
+      return {
+        forEach: (cb) =>
+          cb({ type: "inbound-rtp", kind: "audio", bytesReceived: 8_000 * horloge, packetsReceived: 100 * horloge, audioLevel: 0.2, totalAudioEnergy: 4 }, "i"),
+      };
+    }
+    close() { etat.fermetures += 1; }
+  }
+
+  globalThis.window.AudioContext = CtxSimule;
+  globalThis.window.MediaStream = function MediaStream() {};
+  globalThis.Audio = AudioSimule;
+  globalThis.window.Audio = AudioSimule;
+  globalThis.MediaRecorder = undefined;
+  globalThis.RTCPeerConnection = PeerSimule;
+  globalThis.window.RTCPeerConnection = PeerSimule;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/voice-preview")) {
+      return new Response(JSON.stringify({ sdp: SDP_PREVIEW, sampleVoice: "brise", previewsLeft: 39 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+
+  const module = await import("../../src/lib/useVoicePreview.js");
+  let api = null;
+  function Picker() {
+    api = module.useVoicePreview({ accessToken: "en-tete.charge.signature" });
+    return null;
+  }
+  await TestRenderer.act(async () => TestRenderer.create(React.createElement(Picker)));
+  await TestRenderer.act(async () => { await api.play("brise"); });
+  await TestRenderer.act(async () => { await new Promise((r) => setTimeout(r, 80)); });
+
+  // Le fournisseur parle : trois fragments de transcription de sortie.
+  for (let i = 0; i < 3; i += 1) {
+    await TestRenderer.act(async () => {
+      canal?.emettre({ type: "session.output_transcript.delta" });
+      await new Promise((r) => setTimeout(r, 40));
+    });
+  }
+
+  // Juste après la parole, la session doit être ENCORE ouverte : la fermeture
+  // est différée, pas immédiate.
+  const ouvertPendantLaParole = etat.fermetures === 0;
+
+  await TestRenderer.act(async () => { await new Promise((r) => setTimeout(r, 1_200)); });
+  etat.fermetureApresParole = ouvertPendantLaParole && etat.fermetures >= 1;
+
+  return { api, etat, canalOuvert: etat.canalOuvert, fermetureApresParole: etat.fermetureApresParole };
+}
+
+const SDP_PREVIEW = [
+  "v=0",
+  "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "a=ice-ufrag:ufragSimule",
+  "a=ice-pwd:mdpSimule",
+  "a=fingerprint:sha-256 11:22:33",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "c=IN IP4 0.0.0.0",
+  "a=mid:0",
+  "a=sendrecv",
+  "a=candidate:1 1 udp 2130706431 10.0.0.1 5000 typ host",
+].join("\r\n") + "\r\n";
+
 // ─────────────────────────────────────────────────────────────────────────────
 console.log("\n─── 6. Le parcours mesuré, de bout en bout (simulé) ───");
 {
@@ -399,7 +538,7 @@ console.log("\n─── 6. Le parcours mesuré, de bout en bout (simulé) ─�
    * `octets` : ce que le faux flux transporte. `0` = piste muette, le cas réel.
    */
   async function lancer({ octets = 0, paquets = 0, niveau = 0, avance = 0 } = {}) {
-    const etat = { element: null, corps: null };
+    const etat = { element: null, corps: null, pisteAttachee: null, microDemande: false, direction: null };
     let temps = 0;
 
     class AudioSimule {
@@ -429,7 +568,10 @@ console.log("\n─── 6. Le parcours mesuré, de bout en bout (simulé) ─�
         this.connectionState = "new";
         this.receivers = [];
       }
-      addTransceiver() {}
+      addTransceiver(kind, init) {
+        etat.direction = init?.direction ?? null;
+        return { sender: { async replaceTrack(t) { etat.pisteAttachee = t; } } };
+      }
       getReceivers() {
         return this.receivers;
       }
@@ -462,11 +604,34 @@ console.log("\n─── 6. Le parcours mesuré, de bout en bout (simulé) ─�
       }
     }
 
+    // jsdom n'implémente pas l'API Web Audio : on fournit le strict nécessaire
+    // pour que la piste silencieuse soit réellement construite par le hook.
+    class CtxSimule {
+      constructor() { this.state = "running"; }
+      async resume() {}
+      createMediaStreamDestination() {
+        const track = { kind: "audio", readyState: "live", muted: false, stop() { this.readyState = "ended"; } };
+        return { stream: { getAudioTracks: () => [track] } };
+      }
+      createOscillator() { return { frequency: { value: 0 }, connect() {}, disconnect() {}, start() {}, stop() {} }; }
+      createGain() { return { gain: { value: 1 }, connect() {}, disconnect() {} }; }
+      async close() {}
+    }
+    globalThis.window.AudioContext = CtxSimule;
+    globalThis.window.MediaStream = function MediaStream() {};
+
     globalThis.Audio = AudioSimule;
     globalThis.window.Audio = AudioSimule;
     globalThis.MediaRecorder = undefined;
     globalThis.RTCPeerConnection = PeerSimule;
     globalThis.window.RTCPeerConnection = PeerSimule;
+    // Un aperçu ne doit JAMAIS demander le microphone.
+    globalThis.navigator.mediaDevices = {
+      getUserMedia: async () => {
+        etat.microDemande = true;
+        throw new Error("un aperçu ne doit pas demander le microphone");
+      },
+    };
 
     globalThis.fetch = async (url, init) => {
       const cible = String(url);
@@ -509,6 +674,31 @@ console.log("\n─── 6. Le parcours mesuré, de bout en bout (simulé) ─�
   check("  … données détectées", sonore.api.signal?.data === true);
   check("  … signal détecté", sonore.api.signal?.signal === true);
   check("  … lecture effective", sonore.api.signal?.playback === true);
+
+  // (b2) La piste d'entrée : silencieuse, attachée, et SANS microphone.
+  check("une piste d'entrée est attachée au transceiver", Boolean(sonore.etat.pisteAttachee),
+    sonore.etat.pisteAttachee ? String(sonore.etat.pisteAttachee.kind) : "aucune");
+  check("le microphone n'est JAMAIS demandé", sonore.etat.microDemande === false);
+  check("la direction négociée est `sendrecv`, plus `recvonly`",
+    sonore.etat.direction === "sendrecv", String(sonore.etat.direction));
+  check("la piste silencieuse est exposée à l'interface", sonore.api.inputTrack?.present === true,
+    JSON.stringify(sonore.api.inputTrack));
+
+  // (b3) La session se ferme APRÈS l'extrait, pas au milieu d'une phrase.
+  {
+    const scenario = await lancerAvecParole();
+    check("le canal d'événements a bien été ouvert", scenario.canalOuvert === true);
+    check(
+      "la transcription de sortie est reconnue comme une prise de parole",
+      scenario.api.providerEvents?.speaking > 0,
+      `${scenario.api.providerEvents?.speaking ?? 0} transcription(s)`,
+    );
+    check(
+      "la session reste ouverte pendant la parole, puis se referme",
+      scenario.fermetureApresParole === true,
+      "fermeture différée d'environ 700 ms après la dernière syllabe",
+    );
+  }
 
   // (c) Le corps réellement envoyé AU FOURNISSEUR. Il est construit côté
   //     serveur : le faux `fetch` du client ne verrait que `{ voice, sdp }`.
@@ -557,23 +747,32 @@ console.log("\n─── 7. Ce que le FOURNISSEUR a dit : il parle, ou il se tai
   // Le cas qui manquait : le transport marche, et pourtant le fournisseur n'a
   // jamais commencé à parler. Sans ce canal, ce cas est indétectable — il
   // ressemble à une panne de lecture.
+  // Les noms ci-dessous sont ceux de GPT-Live. Une version précédente testait
+  // `response.output_audio.delta` — un événement de l'API Realtime, qui n'existe
+  // pas ici : le diagnostic cherchait dans le vide, et le test le validait.
   const muet = classifyProviderEvents(["session.started", "session.updated"]);
-  check("session ouverte mais aucun audio → « speaking » à 0", muet.speaking === 0, `${muet.speaking}`);
-  check("  … et le diagnostic le dit", describeProviderEvents(muet).includes("n'a produit aucun événement audio"));
+  check("session ouverte mais modèle muet → « speaking » à 0", muet.speaking === 0, `${muet.speaking}`);
+  check("  … et le diagnostic nomme l'attente d'entrée",
+    describeProviderEvents(muet).includes("attendait une entrée"));
   check("  … sans accuser la lecture", !/lecture/i.test(describeProviderEvents(muet)));
 
+  // La seule preuve côté fournisseur que le modèle PARLE : la transcription de
+  // sortie. L'audio lui-même ne transite jamais par le data channel.
   const parle = classifyProviderEvents([
     "session.started",
-    "response.created",
-    "response.output_audio.delta",
-    "response.output_audio.delta",
-    "response.output_audio.done",
+    "session.output_transcript.delta",
+    "session.output_transcript.delta",
+    "session.output_transcript.delta",
   ]);
-  check("des événements audio → « speaking » non nul", parle.speaking > 0, `${parle.speaking} événement(s) audio`);
-  check("  … et le diagnostic oriente vers l'aval", describeProviderEvents(parle).includes("en aval"));
+  check("des transcriptions de sortie → « speaking » non nul", parle.speaking === 3, `${parle.speaking}`);
+  check("  … et le diagnostic oriente vers l'aval", describeProviderEvents(parle).includes("transport ou la lecture"));
+
+  const ecoute = classifyProviderEvents(["session.started", "session.input_transcript.delta"]);
+  check("une transcription d'entrée n'est pas une prise de parole", ecoute.speaking === 0, `${ecoute.speaking}`);
+  check("  … mais elle est comptée comme écoute", ecoute.listening === 1);
 
   const erreur = classifyProviderEvents(["session.started", "error"]);
-  check("une erreur fournisseur sans audio est signalée",
+  check("une erreur fournisseur sans parole est signalée",
     describeProviderEvents(erreur).includes("côté fournisseur"));
   check("une erreur seule ne compte pas comme de la parole", erreur.speaking === 0);
 
@@ -583,10 +782,73 @@ console.log("\n─── 7. Ce que le FOURNISSEUR a dit : il parle, ou il se tai
   check("un type non textuel ne fait pas lever",
     classifyProviderEvents([null, 42, "session.started"]).started === 1,
     "seul le type textuel est compté");
+
+  // Aucun nom de l'API Realtime ne doit subsister : c'est l'erreur qui a rendu
+  // deux diagnostics muets.
+  const realtime = classifyProviderEvents(["response.output_audio.delta", "response.created"]);
+  check("les noms Realtime ne sont plus reconnus", realtime.speaking === 0 && realtime.started === 0,
+    "GPT-Live n'émet pas ces événements");
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-console.log("\n─── 8. Le VRAI test audio (navigateur réel) ───");
+console.log("\n─── 8. La piste d'entrée silencieuse, sans microphone ───");
+{
+  // Aucune API audio : le module doit rendre `null`, jamais lever.
+  const contextSauve = globalThis.window?.AudioContext;
+  const streamSauve = globalThis.window?.MediaStream;
+  delete globalThis.window.AudioContext;
+  delete globalThis.window.webkitAudioContext;
+  const sansApi = await createSilentInputTrack();
+  check("sans AudioContext, aucune piste — et aucune exception", sansApi === null);
+  globalThis.window.AudioContext = contextSauve;
+  globalThis.window.MediaStream = streamSauve;
+
+  const instancie = { oui: false };
+  class FakeOscillator {
+    constructor() { this.frequency = { value: 0 }; this.stopped = false; this.demarre = false; }
+    connect() {}
+    disconnect() {}
+    start() { this.demarre = true; }
+    stop() { this.stopped = true; }
+  }
+  class FakeGain {
+    constructor() { this.gain = { value: 1 }; }
+    connect() {}
+    disconnect() {}
+  }
+  class FakeContext {
+    constructor() { this.state = "suspended"; this.closed = false; this.resumes = 0; instancie.oui = true; }
+    async resume() { this.resumes += 1; this.state = "running"; }
+    createMediaStreamDestination() {
+      const track = { kind: "audio", readyState: "live", muted: false, stop() { this.readyState = "ended"; } };
+      return { stream: { getAudioTracks: () => [track] } };
+    }
+    createOscillator() { return new FakeOscillator(); }
+    createGain() { return new FakeGain(); }
+    async close() { this.closed = true; this.state = "closed"; }
+  }
+  globalThis.window.AudioContext = FakeContext;
+  globalThis.window.MediaStream = function MediaStream() {};
+
+  const piste = await createSilentInputTrack();
+  check("une piste est produite", Boolean(piste?.track), piste ? "oui" : "non");
+  check("c'est une piste AUDIO", piste?.track?.kind === "audio", String(piste?.track?.kind));
+  check("elle est « live »", piste?.track?.readyState === "live", String(piste?.track?.readyState));
+  check("le contexte a été relancé (sinon il n'émettrait rien)", instancie.oui === true && piste?.track != null);
+
+  const etatPiste = inputTrackState(piste?.track);
+  check("son état est rapporté correctement", etatPiste.present && etatPiste.live && !etatPiste.muted, JSON.stringify(etatPiste));
+
+  piste.stop();
+  check("l'arrêt coupe la piste", piste.track.readyState === "ended", piste.track.readyState);
+  check("l'arrêt est idempotent", (() => { try { piste.stop(); return true; } catch { return false; } })());
+  check("aucune piste → état « absente »", inputTrackState(null).present === false);
+  check("une piste terminée n'est pas « live »",
+    inputTrackState({ readyState: "ended", muted: false }).live === false);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+console.log("\n─── 9. Le VRAI test audio (navigateur réel) ───");
 const indexUrl = process.argv.indexOf("--real-audio");
 if (indexUrl === -1) {
   console.log(

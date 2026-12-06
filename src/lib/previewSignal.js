@@ -169,28 +169,35 @@ export function describePreviewSignal(classement) {
 /**
  * Compte les événements du fournisseur reçus sur le canal `oai-events`.
  *
- * Sans ce canal, le client ne sait RIEN de ce que le fournisseur fait : il peut
- * refuser la session, échouer en cours de route, ou n'avoir jamais commencé à
- * parler. Ces trois cas produisaient le même symptôme — un silence — et le même
- * diagnostic erroné : « la lecture ne marche pas ».
+ * ── LES NOMS D'ÉVÉNEMENTS SONT CEUX DE GPT-LIVE, PAS DE L'API REALTIME ────────
+ * Une version précédente cherchait `output_audio.delta` et `response.audio.*` :
+ * ce sont des événements de la Realtime API, qui n'existent pas ici. Le modèle
+ * est `gpt-live-1.1`, servi par `POST /v1/live/sessions` — un autre produit,
+ * avec d'autres événements. Le diagnostic regardait donc dans le vide.
  *
- * On ne conserve aucun contenu d'événement : uniquement des catégories et des
- * compteurs. Un `error` du fournisseur est réduit à son `type` et à son `code`,
- * jamais à son message, qui peut recopier des détails de session.
+ * Deux faits de la documentation qui décident de tout :
+ *   • « don't expect `session.output_audio.delta` on the data channel » — sur
+ *     WebRTC, l'audio sort par la PISTE MÉDIA, jamais par le JSON ;
+ *   • la preuve qu'une parole a été générée est donc `session.output_transcript.delta`
+ *     (transcription de ce que le modèle dit).
+ *
+ * On ne conserve aucun contenu : uniquement des catégories et des compteurs.
  */
 export function classifyProviderEvents(types) {
-  const liste = Array.isArray(types) ? types : []
-  const compte = (motif) => liste.filter((type) => typeof type === 'string' && type.includes(motif)).length
+  const liste = (Array.isArray(types) ? types : []).filter((t) => typeof t === 'string')
+  const compte = (motif) => liste.filter((type) => type.includes(motif)).length
 
   return {
     total: liste.length,
-    // La session a démarré côté fournisseur : la négociation est acceptée.
-    started: compte('session.started') + compte('session.created'),
-    // Le fournisseur a réellement produit de la parole : c'est l'événement qui
-    // manquait pour distinguer « il n'émet rien » de « le navigateur ne joue pas ».
-    speaking: compte('output_audio') + compte('audio.delta') + compte('response.audio'),
+    started: compte('session.started'),
+    // Le modèle a PARLÉ : seule preuve côté fournisseur, l'audio ne passant
+    // pas par ce canal.
+    speaking: compte('session.output_transcript.delta'),
+    // Le modèle nous a entendus (notre silence compte) — ce n'est PAS parler.
+    listening: compte('session.input_transcript.delta'),
     errors: compte('error'),
-    closed: compte('session.closed') + compte('session.ended'),
+    closed: compte('session.closed'),
+    paused: compte('session.paused'),
   }
 }
 
@@ -200,13 +207,13 @@ export function describeProviderEvents(compte) {
     return "Aucun événement du fournisseur n'est arrivé : la session n'a probablement jamais démarré côté fournisseur, et aucun son ne pouvait en sortir."
   }
   if (compte.errors > 0 && compte.speaking === 0) {
-    return "Le fournisseur a signalé une erreur et n'a jamais produit d'audio : le problème est dans la session, côté fournisseur."
+    return "Le fournisseur a signalé une erreur et n'a jamais produit de transcription de sortie : le problème est dans la session, côté fournisseur."
   }
   if (compte.started === 0) {
     return "Des événements arrivent mais aucun `session.started` : la session n'a pas été confirmée par le fournisseur."
   }
   if (compte.speaking === 0) {
-    return "Le fournisseur a ouvert la session mais n'a produit aucun événement audio : il n'a jamais commencé à parler."
+    return "La session a démarré mais le modèle n'a jamais parlé (aucune `session.output_transcript.delta`) : il attendait une entrée au lieu de répondre à l'amorce."
   }
-  return "Le fournisseur a produit de l'audio : le signal existe côté fournisseur. Si rien n'est audible, la cause est en aval (transport, lecture, sortie audio)."
+  return "Le modèle a parlé (transcriptions de sortie reçues). L'audio a donc été généré ; s'il reste inaudible, la cause est dans le transport ou la lecture, pas dans la session."
 }

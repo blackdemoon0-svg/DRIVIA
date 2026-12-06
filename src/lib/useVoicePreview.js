@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchVoicePreviewSdp } from './chatApi'
+import { createSilentInputTrack, inputTrackState } from './silentInput'
 import {
   classifyPreviewSignal,
   classifyProviderEvents,
@@ -38,6 +39,15 @@ import { createTraceId } from '../../server/webrtc/trace.js'
 
 /** Assez pour une phrase courte ; au-delà, on coupe et on garde ce qu'on a. */
 const MAX_SAMPLE_MS = 6_000
+
+/**
+ * Marge après la dernière syllabe du modèle.
+ *
+ * Couper une voix en pleine syllabe donne un échantillon inutilisable. On attend
+ * donc la fin de la transcription de sortie, plus cette marge — le temps que le
+ * tampon audio côté navigateur se vide.
+ */
+const TAIL_AFTER_SPEECH_MS = 700
 /** Combien de temps attendre la collecte ICE avant d'abandonner. */
 const ICE_GATHERING_TIMEOUT_MS = 5000
 
@@ -129,6 +139,8 @@ export function useVoicePreview({ accessToken } = {}) {
   // Sans cela, « il n'émet rien » et « le navigateur ne joue pas » ont le même
   // symptôme — un silence — et le diagnostic se trompe de coupable.
   const [providerEvents, setProviderEvents] = useState(null)
+  // État de la piste d'entrée silencieuse : { present, live, muted }.
+  const [inputTrack, setInputTrack] = useState(null)
   const [loadingId, setLoadingId] = useState(null)
   const [error, setError] = useState(null)
   // Code machine de la dernière erreur (missing_api_key, preview_daily_limit…),
@@ -174,6 +186,14 @@ export function useVoicePreview({ accessToken } = {}) {
     const session = sessionRef.current
     sessionRef.current = null
     if (!session) return
+    try {
+      // Coupe l'oscillateur ET ferme le contexte : un `AudioContext` oublié
+      // garde un graphe audio vivant pour toute la durée de vie de la page.
+      session.silentInput?.stop?.()
+    } catch {
+      /* déjà arrêté */
+    }
+    if (mountedRef.current) setInputTrack(null)
     try {
       session.recorder?.state === 'recording' && session.recorder.stop()
     } catch {
@@ -311,6 +331,7 @@ export function useVoicePreview({ accessToken } = {}) {
         recorder: null,
         chunks: [],
         mimeType: recorderMimeType(),
+        silentInput: null,
         settled: false,
       }
       sessionRef.current = session
@@ -557,7 +578,34 @@ export function useVoicePreview({ accessToken } = {}) {
         }
 
 
-        pc.addTransceiver('audio', { direction: 'recvonly' })
+        /**
+         * ── PISTE D'ENTRÉE : DU SILENCE, JAMAIS LE MICROPHONE ─────────────────
+         *
+         * L'offre était `recvonly` : aucune piste d'entrée. Or la documentation
+         * GPT-Live demande de « keep input audio running, including silence
+         * before the caller speaks », et de garder la piste d'entrée ACTIVE.
+         *
+         * On envoie donc une piste silencieuse fabriquée localement (oscillateur
+         * à gain nul → `MediaStreamAudioDestinationNode`). Aucune demande
+         * d'autorisation micro : écouter une voix ne justifie pas d'en capter.
+         */
+        const transceiver = pc.addTransceiver('audio', { direction: 'sendrecv' })
+        let silentInput = null
+        try {
+          silentInput = await createSilentInputTrack()
+          if (silentInput?.track) {
+            session.silentInput = silentInput
+            // `replaceTrack` garde une seule section `m=audio` : ajouter une
+            // piste créerait une seconde section et un flux à deux directions.
+            await transceiver.sender.replaceTrack(silentInput.track)
+            lastStageRef.current = 'input_track'
+            if (mountedRef.current) setInputTrack(inputTrackState(silentInput.track))
+          }
+        } catch {
+          // Sans piste, l'aperçu reste possible : on ne prive pas l'utilisateur
+          // de l'écoute parce qu'un détail de transport a échoué.
+          silentInput = null
+        }
 
         /**
          * ── LE CANAL D'ÉVÉNEMENTS DU FOURNISSEUR ──────────────────────────────
@@ -570,6 +618,21 @@ export function useVoicePreview({ accessToken } = {}) {
          * On n'en garde que des CATÉGORIES et des COMPTEURS : le contenu d'un
          * événement ne quitte jamais le navigateur et n'est jamais journalisé.
          */
+        /**
+         * Fermeture APRÈS l'extrait, pas après un délai fixe.
+         *
+         * Le minuteur de capture coupe à 6 s quoi qu'il arrive : si le modèle
+         * parle encore, on tronque la voix ; s'il n'a pas commencé, on paie 6 s
+         * de silence. Chaque transcription de sortie repousse donc la fermeture
+         * d'une marge courte — la session se referme quand la voix s'est tue.
+         */
+        let tailTimer = null
+        const scheduleCloseAfterSpeech = () => {
+          if (tailTimer) clearTimeout(tailTimer)
+          tailTimer = setTimeout(() => finalize(), TAIL_AFTER_SPEECH_MS)
+          timersRef.current.push({ id: 'tail', handle: tailTimer })
+        }
+
         const evenementsVus = []
         let canal = null
         try {
@@ -584,6 +647,8 @@ export function useVoicePreview({ accessToken } = {}) {
             }
             if (!type) return
             evenementsVus.push(type)
+            // Le modèle parle : on repousse la fermeture pour ne pas le couper.
+            if (type === 'session.output_transcript.delta') scheduleCloseAfterSpeech()
             if (mountedRef.current) setProviderEvents(classifyProviderEvents(evenementsVus))
             if (type === 'error') lastStageRef.current = 'provider_error'
           })
@@ -764,6 +829,8 @@ export function useVoicePreview({ accessToken } = {}) {
     signal,
     // Ce que le fournisseur a dit : { total, started, speaking, errors, closed }.
     providerEvents,
+    // La piste d'entrée silencieuse : { present, live, muted }.
+    inputTrack,
   }
 }
 

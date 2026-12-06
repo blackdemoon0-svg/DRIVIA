@@ -103,7 +103,7 @@ function statusLabel(status) {
 export default function AudioDiagnostic({ onBack }) {
   const { user, session, status: authStatus } = useAuth()
   const accessToken = session?.access_token ?? null
-  const { play, stop, hasRecording, lastStage, signal, providerEvents } = useVoicePreview({ accessToken })
+  const { play, stop, hasRecording, lastStage, signal, providerEvents, inputTrack } = useVoicePreview({ accessToken })
 
   const [checks, setChecks] = useState(INITIAL_CHECKS)
   const [limiter, setLimiter] = useState({ status: STATUS.idle, detail: null })
@@ -614,6 +614,16 @@ export default function AudioDiagnostic({ onBack }) {
       {bestSignal ? (
         <p className="diag-hint">{describePreviewSignal(bestSignal)}</p>
       ) : null}
+
+      {/*
+        La piste d'entrée : c'est la pièce qui manquait. Une session GPT-Live
+        sans piste active reste à écouter — et l'aperçu est muet. On dit aussi,
+        noir sur blanc, qu'aucun microphone n'est utilisé.
+      */}
+      <p className="diag-hint">
+        Piste d’entrée : {inputTrack?.live ? 'active' : inputTrack?.present ? 'présente mais arrêtée' : 'absente'} —
+        silence généré localement, <strong>aucun microphone n’est utilisé</strong>.
+      </p>
 
       {providerEvents ? (
         <p className="diag-hint">
