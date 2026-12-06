@@ -37,6 +37,14 @@
     {
       "source": "/img-gen/:path*",
       "destination": "https://image.pollinations.ai/:path*"
+    },
+    {
+      "source": "/diagnostic-audio",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/diagnostic-audio/",
+      "destination": "/index.html"
     }
   ]
 }

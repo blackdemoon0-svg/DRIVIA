@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { CloseIcon } from './Icons'
+import { useVoicePreview } from '../lib/useVoicePreview'
 
 // Sélecteur de voix VEYVRO.
 //
 // Règle d'honnêteté : un aperçu audio n'est joué QUE s'il correspond réellement à
-// la voix. Le serveur fournit `previewUrl` (null tant que l'échantillon n'existe
-// pas) ; dans ce cas l'interface l'annonce au lieu de jouer un autre son. Un TTS
-// générique ne peut pas servir d'aperçu : ses voix ne sont pas celles de
-// GPT-Live.
+// la voix. Il est produit par une vraie session GPT-Live avec le modèle et la
+// voix de la conversation — jamais par un fichier générique, jamais par un autre
+// modèle de synthèse dont les voix ne sont pas celles de GPT-Live.
 
-function VoiceRow({ voice, selected, onSelect, onPreview, playing }) {
+function VoiceRow({ voice, selected, onSelect, onPreview, playing, loading, previewSupported, cached }) {
   const initials = voice.label.slice(0, 1).toUpperCase()
+  const disabled = !previewSupported
   return (
     <li className={`voice-row${selected ? ' is-selected' : ''}`}>
       <button
@@ -31,20 +32,33 @@ function VoiceRow({ voice, selected, onSelect, onPreview, playing }) {
           </span>
         </span>
       </button>
-      {voice.previewUrl ? (
-        <button
-          type="button"
-          className="voice-preview"
-          onClick={() => onPreview(voice)}
-          aria-label={`Écouter un aperçu de ${voice.label}`}
-        >
-          {playing ? '■' : '▶'}
-        </button>
-      ) : (
-        <span className="voice-preview is-disabled" title="Aperçu pas encore disponible pour cette voix">
-          —
-        </span>
-      )}
+      <button
+        type="button"
+        className={`voice-preview${loading ? ' is-loading' : ''}`}
+        onClick={() => onPreview(voice)}
+        disabled={disabled}
+        aria-label={
+          loading
+            ? `Chargement de l'aperçu de ${voice.label}`
+            : playing
+              ? `Arrêter l'aperçu de ${voice.label}`
+              : `Écouter un aperçu de ${voice.label}`
+        }
+        title={
+          disabled
+            ? "Ce navigateur ne peut pas lire d'aperçu vocal"
+            : playing
+              ? "Arrêter l'aperçu"
+              : cached
+                ? `Réécouter ${voice.label} (aucune nouvelle session)`
+                : `Écouter ${voice.label}`
+        }
+      >
+        {loading ? '…' : playing ? '■' : '▶'}
+      </button>
+      {cached && !loading && !playing ? (
+        <span className="voice-preview-cached" title="Aperçu déjà écouté — réécoute immédiate" aria-hidden="true" />
+      ) : null}
     </li>
   )
 }
@@ -57,44 +71,39 @@ export default function VoicePicker({
   loading = false,
   saving = false,
   error = null,
+  accessToken = null,
 }) {
-  const [playing, setPlaying] = useState(null)
   const [notice, setNotice] = useState(null)
-  const audioRef = useRef(null)
+  const closeRef = useRef(null)
+  const { play, stop, playingId, loadingId, error: previewError, supported, hasRecording } = useVoicePreview({ accessToken })
+
+  // Un aperçu en cours doit s'arrêter quand la fenêtre se ferme : laisser une
+  // session GPT-Live ouverte facturerait du silence.
+  useEffect(() => () => stop(), [stop])
 
   useEffect(() => {
-    return () => {
-      audioRef.current?.pause?.()
-      audioRef.current = null
-    }
-  }, [])
+    if (previewError) setNotice(previewError)
+  }, [previewError])
 
   const preview = (voice) => {
-    if (!voice.previewUrl) return
-    const audio = audioRef.current ?? new Audio()
-    audioRef.current = audio
-    if (playing === voice.id) {
-      audio.pause()
-      setPlaying(null)
-      return
-    }
-    audio.src = voice.previewUrl
-    audio.currentTime = 0
-    setPlaying(voice.id)
-    audio.onended = () => setPlaying(null)
-    audio.onerror = () => {
-      setPlaying(null)
-      setNotice("L'aperçu de cette voix n'a pas pu être chargé.")
-    }
-    audio.play().catch(() => {
-      setPlaying(null)
-      setNotice("L'aperçu n'a pas pu être lu par le navigateur.")
-    })
+    setNotice(null)
+    void play(voice.id)
   }
+
+  // Échap ferme la fenêtre : un dialogue modal sans issue au clavier est un piège.
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        stop()
+        onClose?.()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose, stop])
 
   const featured = voices.filter((voice) => voice.featured)
   const others = voices.filter((voice) => !voice.featured)
-  const noPreviews = voices.length > 0 && voices.every((voice) => !voice.previewUrl)
 
   return (
     <div className="voice-picker" role="dialog" aria-modal="true" aria-label="Choisir la voix de VEYVRO">
@@ -102,23 +111,31 @@ export default function VoicePicker({
         <div>
           <h2>Voix de VEYVRO</h2>
           <p>
-            Votre choix est enregistré sur votre compte. La voix parle toutes les langues : changer de langue ne la
-            change pas.
+            Écoutez chaque voix avant de choisir. Votre choix est enregistré sur votre compte. La voix parle toutes
+            les langues : changer de langue ne la change pas.
           </p>
         </div>
-        <button type="button" className="voice-close" onClick={onClose} aria-label="Fermer">
+        <button
+          type="button"
+          className="voice-close"
+          onClick={() => {
+            stop()
+            onClose?.()
+          }}
+          aria-label="Fermer"
+          ref={closeRef}
+        >
           <CloseIcon size={18} />
         </button>
       </header>
 
       {error && <p className="voice-error" role="alert">Impossible de charger vos voix. Réessayez.</p>}
-      {notice && <p className="voice-notice" role="status">{notice}</p>}
-      {noPreviews && (
+      {!supported && (
         <p className="voice-notice" role="status">
-          Les aperçus audio ne sont pas encore disponibles : ils sont enregistrés depuis de vraies sessions et ne
-          peuvent pas être simulés. Choisir une voix reste possible.
+          Ce navigateur ne peut pas lire d&apos;aperçu vocal. Choisir une voix reste possible.
         </p>
       )}
+      {notice && <p className="voice-notice" role="status">{notice}</p>}
 
       {loading ? (
         <p className="voice-loading">Chargement du catalogue…</p>
@@ -136,7 +153,10 @@ export default function VoicePicker({
                   selected={voice.id === selected}
                   onSelect={onSelect}
                   onPreview={preview}
-                  playing={playing === voice.id}
+                  playing={playingId === voice.id}
+                  loading={loadingId === voice.id}
+                  previewSupported={supported}
+                  cached={hasRecording(voice.id)}
                 />
               ))}
             </ul>
@@ -152,7 +172,10 @@ export default function VoicePicker({
                     selected={voice.id === selected}
                     onSelect={onSelect}
                     onPreview={preview}
-                    playing={playing === voice.id}
+                    playing={playingId === voice.id}
+                    loading={loadingId === voice.id}
+                    previewSupported={supported}
+                  cached={hasRecording(voice.id)}
                   />
                 ))}
               </ul>
@@ -165,7 +188,7 @@ export default function VoicePicker({
         <span aria-live="polite">
           {saving ? 'Enregistrement…' : 'Votre voix est appliquée dès la prochaine session vocale.'}
         </span>
-        <button type="button" className="voice-done" onClick={onClose}>
+        <button type="button" className="voice-done" onClick={() => { stop(); onClose?.() }}>
           Terminé
         </button>
       </footer>

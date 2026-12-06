@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { startVoiceSession, endVoiceSession, heartbeatVoiceSession, voiceErrorMessage } from './chatApi'
+// Descripteur de SDP : compteurs et indicateurs uniquement, jamais le contenu.
+// Le même module sert le serveur et le navigateur, donc les deux côtés
+// s'accordent sur ce qu'est une offre utilisable.
+import { describeSdp } from '../../server/webrtc/sdp.js'
+import { createTraceId, probeSdp, traceLine } from '../../server/webrtc/trace.js'
 
 // Conversation vocale temps réel avec GPT-Live, en WebRTC.
 //
@@ -63,13 +68,22 @@ export function microphoneErrorMessage(error) {
  * de l'utilisateur (sa parole, transcrite) et celle de l'assistant. Les
  * fragments de streaming sont ignorés — voir `MAX_VOICE_MEMORY_MESSAGES`.
  */
-function transcriptRole(payload) {
+export function transcriptRole(payload) {
+  const type = typeof payload?.type === 'string' ? payload.type : ''
+  // ── GPT-Live ────────────────────────────────────────────────────────────────
+  // GPT-Live n'a pas de `conversation.item…` : il émet deux flux distincts, et
+  // le nom du flux EST le locuteur. `session.input_transcript.*` est l'appelant,
+  // `session.output_transcript.*` l'assistant. Sans cette reconnaissance, une
+  // transcription d'utilisateur pouvait être enregistrée comme un tour VEYVRO.
+  if (type.startsWith('session.input_transcript.')) return 'user'
+  if (type.startsWith('session.output_transcript.')) return 'assistant'
+  // ── Realtime (conservé pour compatibilité de forme) ─────────────────────────
   if (typeof payload?.role === 'string') {
     if (payload.role === 'user' || payload.role === 'assistant') return payload.role
   }
-  if (payload?.type === 'conversation.item.input_audio_transcription.completed') return 'user'
-  if (payload?.type === 'response.audio_transcript.done') return 'assistant'
-  if (payload?.type === 'response.text.done') return 'assistant'
+  if (type === 'conversation.item.input_audio_transcription.completed') return 'user'
+  if (type === 'response.audio_transcript.done') return 'assistant'
+  if (type === 'response.text.done') return 'assistant'
   return null
 }
 
@@ -119,10 +133,28 @@ export function mergeVoiceHistory(chatHistory, voiceMemory) {
   return merged
 }
 
+/**
+ * Journalise une ligne de trace, sans jamais faire échouer la négociation.
+ *
+ * La console du navigateur n'est pas un canal fiable (absente, bridée, ou
+ * silencieuse en production) : ce journal est un CONFORT de diagnostic. La
+ * trace qui compte est celle que le serveur écrit, et l'identifiant voyage dans
+ * le corps de la requête pour la retrouver.
+ */
+function traceLog(line) {
+  try {
+    console.info(`[voice] ${line}`)
+  } catch {
+    /* la trace ne doit jamais interrompre un appel */
+  }
+}
+
 export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }) {
   const [status, setStatus] = useState('idle') // idle | connecting | live | error
   const [micEnabled, setMicEnabled] = useState(false)
   const [error, setError] = useState(null)
+  // Identifiant de la négociation en cours, partagé par les trois étapes.
+  const traceIdRef = useRef(null)
   const [quota, setQuota] = useState(null)
   const [transcript, setTranscript] = useState([])
 
@@ -305,21 +337,30 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
     setMicEnabled(next)
   }, [micEnabled])
 
+  /**
+   * Attend la fin de la collecte ICE.
+   *
+   * Rend `{ complete }` : `true` seulement si l'état a réellement atteint
+   * « complete ». Avant, la fonction résolvait `undefined` aussi bien sur succès
+   * que sur expiration du délai, et l'appelant ne pouvait pas faire la
+   * différence — il envoyait donc une offre sans candidat réseau, que le
+   * fournisseur ne pouvait pas utiliser.
+   */
   const waitForIceGathering = (pc) =>
     new Promise((resolve) => {
       let settled = false
-      const done = () => {
+      const done = (complete) => {
         if (settled) return
         settled = true
         pc.removeEventListener('icegatheringstatechange', check)
-        resolve()
+        resolve({ complete })
       }
       const check = () => {
-        if (pc.iceGatheringState === 'complete') done()
+        if (pc.iceGatheringState === 'complete') done(true)
       }
-      if (pc.iceGatheringState === 'complete') return done()
+      if (pc.iceGatheringState === 'complete') return done(true)
       pc.addEventListener('icegatheringstatechange', check)
-      setTimeout(done, ICE_GATHERING_TIMEOUT_MS)
+      setTimeout(() => done(pc.iceGatheringState === 'complete'), ICE_GATHERING_TIMEOUT_MS)
     })
 
   /**
@@ -391,7 +432,11 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
           }
           const delta = payload?.delta ?? payload?.transcript ?? null
           if (payload.type.endsWith('.delta') && typeof delta === 'string' && delta) {
-            setTranscript((prev) => [...prev.slice(-40), { role: 'assistant', text: delta }])
+            // Le locuteur vient du type d'événement, jamais d'une valeur par
+            // défaut : afficher la parole de l'utilisateur comme celle de
+            // l'assistant donne un fil faux, et une mémoire fausse.
+            const speaker = transcriptRole(payload) ?? 'assistant'
+            setTranscript((prev) => [...prev.slice(-40), { role: speaker, text: delta }])
           }
 
           // Mémoire de session : on ne garde que du texte final, jamais des
@@ -412,14 +457,61 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
         stream.getTracks().forEach((track) => pc.addTrack(track, stream))
 
         const offer = await pc.createOffer()
+        // `await` n'est pas décoratif : `localDescription` n'est renseigné
+        // qu'une fois cette promesse tenue. Lire le SDP avant donnerait `null`.
         await pc.setLocalDescription(offer)
-        await waitForIceGathering(pc)
+
+        const gathering = await waitForIceGathering(pc)
+
+        // Le SDP est lu sur `pc.localDescription`, qui reflète l'état NÉGOCIÉ
+        // (avec les candidats), et non sur l'offre initiale.
+        let traceId = traceIdRef.current
+        const localSdp = pc.localDescription?.sdp ?? null
+        const shape = describeSdp(localSdp)
+
+        // ── Étape 1/3 : ce que le NAVIGATEUR produit réellement ─────────────
+        // Trois mesures, sur une même trace : l'offre brute, l'offre négociée,
+        // et l'état de collecte. Un SDP qui existe à l'offre mais pas dans
+        // `localDescription` désigne un `setLocalDescription` non tenu ; un
+        // `localDescription` sans candidat désigne une collecte ICE inaboutie.
+        traceId = createTraceId()
+        traceIdRef.current = traceId
+        const offerProbe = probeSdp(offer.sdp)
+        const localProbe = probeSdp(localSdp)
+        traceLog(
+          traceLine(traceId, 'browser', {
+            ...localProbe,
+            detail: `offer=${offerProbe.length} ice=${pc.iceGatheringState} complete=${gathering.complete ? 1 : 0}`,
+          }),
+        )
+
+        // ── Ne jamais envoyer une offre qu'on sait inutilisable ──────────────
+        // Une offre sans candidat ICE n'aboutit à aucune connexion. L'envoyer
+        // quand même faisait échouer le fournisseur sur une session déjà
+        // facturée, avec un message qui ne désignait aucun coupable.
+        if (!localSdp || !shape.hasSessionSection || !shape.hasAudio || shape.candidates === 0) {
+          throw Object.assign(
+            new Error(
+              gathering.complete
+                ? "La connexion audio n'a produit aucune adresse réseau. Vérifiez votre réseau, puis réessayez."
+                : "La préparation du réseau audio a pris trop de temps. Réessayez.",
+            ),
+            {
+              name: 'VoiceSdpError',
+              code: 'invalid_offer',
+              // Ce n'est pas une erreur de microphone : ne pas la présenter comme telle.
+              sdpProblem: gathering.complete ? 'incomplete' : 'timeout',
+            },
+          )
+        }
 
         // Le contexte transmis est la fusion du fil écrit (fourni par le
         // parent) et du fil vocal de cette conversation. C'est ce qui permet à
         // VEYVRO de garder le fil après un changement de voix.
         const answer = await startVoiceSession({
-          sdp: pc.localDescription?.sdp ?? offer.sdp,
+          sdp: localSdp,
+          // Identifiant de traçage : fabriqué ici, journalisé aux trois étapes.
+          trace: traceId,
           voice: sessionVoice,
           history: mergeVoiceHistory(history, voiceHistoryRef.current),
           accessToken,
@@ -442,10 +534,21 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
         // `status` passe à « live » sur session.started ; en attendant, on reste
         // en « connecting » pour ne pas promettre une session qui n'a pas démarré.
       } catch (err) {
+        // Un SDP inutilisable n'est PAS une erreur de microphone : la présenter
+        // comme telle enverrait l'utilisateur vérifier ses permissions alors que
+        // le problème est réseau. Elle porte son propre code.
+        const isSdpError = err?.name === 'VoiceSdpError'
         const isMediaError =
+          !isSdpError &&
           typeof err?.name === 'string' &&
           (err.name.startsWith('Not') || err.name === 'TypeError' || err.name === 'SecurityError')
-        setError(isMediaError ? microphoneErrorMessage(err) : voiceErrorMessage(err))
+        setError(
+          isSdpError
+            ? err.message
+            : isMediaError
+              ? microphoneErrorMessage(err)
+              : voiceErrorMessage(err),
+        )
         setStatus('error')
         await cleanupPeer()
       } finally {

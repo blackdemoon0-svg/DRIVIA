@@ -1,4 +1,13 @@
 import crypto from "node:crypto";
+import { recordVoiceRejection } from "./voice-readiness.js";
+import { checkOfferSdp, describeSdp } from "../server/webrtc/sdp.js";
+import {
+  firstEmptyStage,
+  normalizeTraceId,
+  probeSdp,
+  traceLine,
+  type TraceId,
+} from "../server/webrtc/trace.js";
 import { authorizeRequest, IdentityUnavailableError, readAccessEnv } from "../server/access.js";
 import {
   activateVoiceSession,
@@ -246,6 +255,54 @@ async function ensureActivated(
   }
 }
 
+/**
+ * Sérialise le corps `POST /v1/live/sessions` — et **vérifie les octets**.
+ *
+ * Le SDP était déjà validé en amont, mais rien ne contrôlait le résultat de la
+ * sérialisation : une valeur qui deviendrait `""` ou disparaîtrait en route
+ * (clé dupliquée, `undefined`, conversion) ne se verrait qu'auprès du
+ * fournisseur, sous la forme `failed to unmarshal SDP: EOF`.
+ *
+ * La vérification porte donc sur le corps SÉRIALISÉ, relu : c'est le seul
+ * contrôle qui parle des octets réellement transmis.
+ */
+export function serializeLiveSessionBody(
+  sessionConfig: Record<string, unknown>,
+  input: unknown[],
+  sdp: string,
+): string {
+  const body = JSON.stringify({
+    session: input.length > 0 ? { ...sessionConfig, input } : sessionConfig,
+    transport: { type: "webrtc", sdp },
+  });
+
+  // Relecture : ce qui a été écrit est-il ce qui sera lu ?
+  let parsed: { transport?: { sdp?: unknown } } | null = null;
+  try {
+    parsed = JSON.parse(body) as { transport?: { sdp?: unknown } } | null;
+  } catch {
+    parsed = null;
+  }
+  const sent = typeof parsed?.transport?.sdp === "string" ? parsed.transport.sdp : "";
+  // `trim()` ne sert QU'À déceler le vide : la valeur comparée reste brute,
+  // sinon un SDP terminé par CRLF serait déclaré altéré.
+  if (!sent.trim() || sent !== sdp) {
+    // Une erreur interne, pas un refus utilisateur : elle doit être bruyante.
+    throw new LivePayloadSerializationError(
+      "transport.sdp absent ou altéré après sérialisation du corps fournisseur.",
+    );
+  }
+  return body;
+}
+
+/** Le corps fournisseur ne portait pas le SDP attendu : bug interne, jamais silencieux. */
+export class LivePayloadSerializationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "LivePayloadSerializationError";
+  }
+}
+
 export async function createLiveSession(options: {
   apiKey: string;
   baseUrl: string;
@@ -273,10 +330,14 @@ export async function createLiveSession(options: {
         "Content-Type": "application/json",
         "OpenAI-Safety-Identifier": safetyIdentifier(options.userId),
       },
-      body: JSON.stringify({
-        session: input.length > 0 ? { ...sessionConfig, input } : sessionConfig,
-        transport: { type: "webrtc", sdp: options.sdp },
-      }),
+      // ── Le corps HTTP, construit et vérifié en une fois ──────────────────
+      //
+      // `transport.sdp` reçoit `options.sdp` TEL QUEL. `JSON.stringify` peut
+      // rendre `""` pour `undefined`, mais pas pour une chaîne non vide : la
+      // seule façon d'envoyer un SDP vide est donc de le passer vide. On le
+      // vérifie sur le corps SÉRIALISÉ, pas sur la variable d'entrée — c'est
+      // le seul contrôle qui porte sur les octets réellement envoyés.
+      body: serializeLiveSessionBody(sessionConfig, input, options.sdp),
       signal: controller.signal,
     });
 
@@ -330,10 +391,80 @@ export async function createLiveSession(options: {
 }
 
 /** Map an upstream failure to the code the interface already understands. */
+/**
+ * Journal serveur d'un refus du fournisseur — expurgé et borné.
+ *
+ * ─────────────────────────────────────────────────────────────────────────────
+ *  POURQUOI CETTE FONCTION EXISTE
+ * ─────────────────────────────────────────────────────────────────────────────
+ * La route ne journalisait RIEN. Quand le fournisseur refusait une session, son
+ * `message` et son `param` — les deux seules informations qui permettent de
+ * corriger — disparaissaient avec la requête. Il ne restait que ce que le client
+ * affichait, et un diagnostic devenait impossible.
+ *
+ * Ce qui est journalisé : le statut, `error.type`, `error.code`, `error.param`,
+ * et `error.message` tronqué puis expurgé. Ce qui ne l'est JAMAIS : la clé, les
+ * en-têtes d'autorisation, le SDP, l'identifiant de sécurité, l'identifiant
+ * utilisateur.
+ *
+ * Le message du fournisseur peut citer la valeur fautive — par exemple
+ * « Invalid value: 'sk-…' » si un secret était mal placé. Il est donc expurgé
+ * avant d'être écrit, avec des motifs précis, puis tronqué à 300 caractères.
+ */
+export function safeProviderLogLine(
+  status: number,
+  payload: unknown,
+): string {
+  const rawError =
+    typeof payload === "object" && payload !== null && "error" in payload
+      ? (payload as { error?: unknown }).error
+      : null;
+  const obj =
+    typeof rawError === "object" && rawError !== null
+      ? (rawError as Record<string, unknown>)
+      : {};
+  const pick = (key: string, max: number): string => {
+    const value = obj[key];
+    if (typeof value !== "string" || !value) return "-";
+    return redactProviderText(value).slice(0, max);
+  };
+  return [
+    `voice_provider_rejected status=${status}`,
+    `type=${pick("type", 60)}`,
+    `code=${pick("code", 60)}`,
+    `param=${pick("param", 120)}`,
+    `message="${pick("message", 300)}"`,
+  ].join(" ");
+}
+
+/**
+ * Retire d'un texte tout ce qui pourrait être un secret ou une donnée personnelle.
+ *
+ * Volontairement conservateur : dans le doute, on masque. Un message tronqué
+ * reste utile ; un secret journalisé ne peut plus être retiré des logs.
+ */
+export function redactProviderText(text: string): string {
+  return text
+    // Clés d'API, quel que soit leur préfixe connu.
+    .replace(/\b(sk|rk|pk)-[A-Za-z0-9_-]{8,}/g, "[clé masquée]")
+    .replace(/\bBearer\s+[A-Za-z0-9._-]+/gi, "[autorisation masquée]")
+    // JWT (trois segments base64url) : jeton d'accès Supabase, entre autres.
+    .replace(/\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}/g, "[jeton masqué]")
+    // Adresses e-mail.
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[e-mail masqué]")
+    // Un SDP collé dans un message d'erreur (lignes v=0 / m=audio / a=).
+    .replace(/v=0[\s\S]*/g, "[sdp masqué]")
+    // UUID (identifiants de session, d'utilisateur).
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "[id masqué]")
+    // Retours à la ligne : un log tient sur une ligne, donc sur une entrée.
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function classifyLiveError(
   status: number,
   payload: unknown,
-): { ok: false; status: number; code: string; error: string } {
+): { ok: false; status: number; code: string; error: string; param?: string | null } {
   const rawError =
     typeof payload === "object" && payload !== null && "error" in payload
       ? (payload as { error?: unknown }).error
@@ -342,9 +473,41 @@ export function classifyLiveError(
     typeof rawError === "object" && rawError !== null
       ? (rawError as Record<string, unknown>)
       : null;
+
+  // Une seule ligne par refus, expurgée et bornée. Sans elle, le détail du
+  // fournisseur disparaît avec la requête et aucun diagnostic n'est possible.
+  try {
+    console.warn(safeProviderLogLine(status, payload));
+    // Et une trace consultable sans accès aux logs, publiée par
+    // /api/voice-readiness. Jamais de valeur : le texte est déjà expurgé.
+    const errObj =
+      typeof rawError === "object" && rawError !== null
+        ? (rawError as Record<string, unknown>)
+        : {};
+    const str = (value: unknown): string => (typeof value === "string" ? value : "");
+    recordVoiceRejection({
+      at: new Date().toISOString(),
+      status,
+      type: str(errObj.type),
+      code: str(errObj.code),
+      param: str(errObj.param),
+      message: redactProviderText(str(errObj.message)),
+    });
+  } catch {
+    // La journalisation ne doit jamais faire échouer une requête vocale.
+  }
+
   const upstreamCode = typeof errorObj?.code === "string" ? errorObj.code.toLowerCase() : "";
   const upstreamMessage =
     typeof errorObj?.message === "string" ? errorObj.message.toLowerCase() : "";
+  // `param` NOMME le champ fautif (« session.audio.input »). C'est la seule
+  // information qui permette de corriger sans deviner, et elle était ignorée :
+  // le 400 était remplacé par un texte générique, sans être journalisé nulle
+  // part. Trois tours de diagnostic ont été perdus à cause de cela.
+  const upstreamParam =
+    typeof errorObj?.param === "string" && /^[A-Za-z0-9_.\[\]]{1,120}$/.test(errorObj.param)
+      ? errorObj.param
+      : "";
 
   if (status === 401 || upstreamCode === "invalid_api_key") {
     return {
@@ -391,13 +554,30 @@ export function classifyLiveError(
         "La conversation vocale n'est pas disponible pour ce compte (modèle ou voix non autorisé). / Voice conversation is not available for this account (model or voice not enabled).",
     };
   }
+  if (status === 404 || status === 405) {
+    // Un 404/405 ne vient pas du modèle : l'URL appelée n'existe pas. Le cas
+    // courant est `VEYVRO_AI_BASE_URL` sans `/v1`, qui produisait « service
+    // temporairement indisponible » — un message qui n'aide personne.
+    return {
+      ok: false,
+      status: 502,
+      code: "provider_misconfigured",
+      error:
+        "L'adresse du fournisseur vocal est incorrecte (elle doit finir par /v1). Vérifiez VEYVRO_AI_BASE_URL. / The voice provider URL is wrong (it must end with /v1). Check VEYVRO_AI_BASE_URL.",
+    };
+  }
   if (status === 400) {
+    // Le fournisseur a dit CE QUI est invalide. On le transmet au lieu de
+    // l'effacer : sans `param`, l'exploitant ne peut que deviner.
+    const field = upstreamParam ? ` Champ refusé : ${upstreamParam}.` : "";
+    const detail = typeof errorObj?.message === "string" ? ` (${errorObj.message})` : "";
     return {
       ok: false,
       status: 400,
       code: "invalid_session",
+      param: upstreamParam || null,
       error:
-        "La demande de session vocale est invalide. / The voice session request is invalid.",
+        `La demande de session vocale est invalide.${field} / The voice provider rejected the session request.${field}${detail}`,
     };
   }
   return {
@@ -428,11 +608,73 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   }
 
   const body = bodyRecord(request.body);
-  const sdp = typeof body.sdp === "string" ? body.sdp.trim() : "";
-  if (!sdp || sdp.length > MAX_SDP_CHARACTERS) {
+
+  // ── Étape 1/3 : ce que L'API reçoit réellement ────────────────────────────
+  //
+  // L'identifiant de trace est fabriqué par le NAVIGATEUR et voyage dans le
+  // corps : c'est ce qui permet de recoller les trois étapes (navigateur, API,
+  // fournisseur) d'une même requête, sans jamais journaliser le SDP.
+  const trace: TraceId = normalizeTraceId(body.trace);
+  const receivedSdp = probeSdp(body.sdp);
+  try {
+    console.warn(traceLine(trace, "api", receivedSdp));
+  } catch {
+    /* la journalisation ne doit jamais faire échouer la requête */
+  }
+
+  // ── Le SDP est validé ICI, avant toute réservation et tout appel fournisseur ─
+  //
+  // La vérification précédente ne regardait que « chaîne non vide ». Une offre
+  // sans ligne `v=`, ou sans aucun candidat ICE, la traversait donc entièrement
+  // et n'échouait qu'auprès du fournisseur — sur une session déjà facturée, avec
+  // `failed to unmarshal SDP: EOF` pour seul message.
+  //
+  // `checkOfferSdp` distingue quatre causes (absente, vide, malformée,
+  // incomplète) et ne renvoie que des indicateurs : jamais le contenu, jamais
+  // une adresse IP. Le SDP n'entre dans aucun journal.
+  const offer = checkOfferSdp(body.sdp);
+  const offerShape = describeSdp(body.sdp);
+  if (!offer.ok) {
+    // Une ligne, expurgée par construction : longueur et compteurs seulement.
+    try {
+      console.warn(
+        `voice_offer_rejected problem=${offer.problem} length=${offerShape.length} ` +
+          `candidates=${offerShape.candidates} audio=${offerShape.hasAudio} ` +
+          `media=[${offerShape.media.join(",")}]`,
+      );
+    } catch {
+      /* la journalisation ne doit jamais faire échouer la requête */
+    }
+    const explanation: Record<typeof offer.problem, string> = {
+      missing: "Aucune description de session n'a été reçue.",
+      empty: "La description de session reçue est vide.",
+      malformed:
+        "La description de session est illisible (il manque les lignes v= ou m=).",
+      incomplete:
+        "La description de session est incomplète : aucun candidat réseau (ICE) ou pas de piste audio.",
+    };
+    // ── Arrêt net : le SDP est inutilisable AVANT tout appel au fournisseur ──
+    // L'étape fautive est nommée dans la réponse et dans le journal.
+    response.setHeader("X-Voice-Trace", trace);
+    response.setHeader("X-Voice-Stage", "api");
     return response.status(400).json({
       code: "invalid_offer",
-      error: "A WebRTC session description (SDP offer) is required.",
+      problem: offer.problem,
+      trace,
+      stage: "api",
+      // Ce que le client doit faire dépend de la cause : une offre incomplète se
+      // répare en attendant la fin de la collecte ICE, une offre vide en
+      // recréant la connexion.
+      retryable: offer.problem === "incomplete" || offer.problem === "missing",
+      error: `${explanation[offer.problem]} Réessayez. / The session description was rejected before reaching the provider (${offer.problem}).`,
+    });
+  }
+  const sdp = offer.sdp;
+  if (sdp.length > MAX_SDP_CHARACTERS) {
+    return response.status(400).json({
+      code: "invalid_offer",
+      problem: "empty",
+      error: "La description de session est trop volumineuse. / The session description is too large.",
     });
   }
 
@@ -515,6 +757,36 @@ export default async function handler(request: ApiRequest, response: ApiResponse
     readEnvVar("VEYVRO_AI_BASE_URL", "VEYDRIVO_AI_BASE_URL", "DRIVIA_AI_BASE_URL") ||
     "https://api.openai.com/v1";
 
+  // ── Étape 3/3 : ce qui partira réellement vers le fournisseur ─────────────
+  //
+  // Juste avant l'appel, on mesure `sdp` — la valeur exacte placée dans
+  // `transport.sdp`. Si elle est vide ici, c'est que le SDP s'est perdu EN
+  // AMONT, et l'étape fautive est nommée : on n'appelle pas le fournisseur
+  // pour lui faire dire « unmarshal SDP: EOF » à notre place.
+  const outgoingSdp = probeSdp(sdp);
+  const lossyStage = firstEmptyStage([
+    { stage: "browser", probe: receivedSdp },
+    { stage: "api", probe: outgoingSdp },
+  ]);
+  try {
+    console.warn(traceLine(trace, "provider", { ...outgoingSdp, detail: "pre_call" }));
+  } catch {
+    /* jamais bloquant */
+  }
+  if (lossyStage || !outgoingSdp.present) {
+    response.setHeader("X-Voice-Trace", trace);
+    response.setHeader("X-Voice-Stage", lossyStage ?? "provider");
+    return response.status(400).json({
+      code: "invalid_offer",
+      problem: "empty",
+      trace,
+      stage: lossyStage ?? "provider",
+      retryable: true,
+      error:
+        "La description de session s'est perdue avant l'envoi au fournisseur. Aucun appel n'a été effectué. / The session description was lost before reaching the provider; no call was made.",
+    });
+  }
+
   const created = await createLiveSession({
     apiKey,
     baseUrl,
@@ -525,6 +797,15 @@ export default async function handler(request: ApiRequest, response: ApiResponse
   });
 
   if (!created.ok) {
+    // ── Le diagnostic doit survivre au chemin de retour ──────────────────────
+    // Le corps de la réponse du fournisseur peut contenir des détails internes :
+    // il n'est donc jamais renvoyé tel quel. Mais son `param` désigne un NOM DE
+    // CHAMP de notre propre payload — filtré par `classifyLiveError` — et c'est
+    // la seule information qui permette de corriger. On le transmet au client,
+    // qui l'affiche, plutôt que de le perdre.
+    if ("param" in created && created.param) {
+      response.setHeader("X-Voice-Rejected-Param", String(created.param));
+    }
     // A session that never started must not cost the user any of their minutes.
     // The refund is idempotent in the database, so a retried request cannot
     // give the reservation back twice.

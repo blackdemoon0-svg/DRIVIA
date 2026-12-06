@@ -48,8 +48,21 @@ import { mergeVoiceHistory } from "../src/lib/useVoiceLive.js";
 import { createVoiceStoreStub } from "./voice-store.stub.mjs";
 import voiceSessionHandler from "../api/voice-session.ts";
 import voiceEndHandler from "../api/voice-end.ts";
+import {
+  consumePreviewCredit,
+  previewCreditsLeft,
+  resetPreviewLimiter,
+  PREVIEW_LIMIT_DEFAULT,
+  PREVIEW_WINDOW_MS,
+} from "../server/previewLimit.ts";
+import {
+  claimPreview,
+  retryAfterSeconds,
+  PREVIEW_DAILY_LIMIT,
+} from "../server/previewStore.ts";
 import voiceHeartbeatHandler from "../api/voice-heartbeat.ts";
 import voiceProfilesHandler from "../api/voice-profiles.ts";
+import voicePreviewHandler from "../api/voice-preview.ts";
 import { PLAN_LIMITS, limitsFor } from "../src/lib/planLimits.ts";
 
 let checks = 0;
@@ -152,14 +165,517 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
   }
   pass("catalogue : chaque voix porte libellé, présentation, origine, état d'aperçu");
 
-  // Aucune voix n'est marquée « disponible en aperçu » sans fichier réel :
-  // annoncer un aperçu inexistant serait exactement le mensonge à éviter.
-  const withPreview = listVoices().filter((voice) => voice.previewAvailable);
-  for (const voice of withPreview) {
-    const file = path.join("public", "voices", `${voice.id}.mp3`);
-    assert.ok(existsSync(file), `aperçu annoncé pour ${voice.id} mais ${file} est absent`);
+  // Les aperçus ne sont plus des fichiers : ils sont produits par une vraie
+  // session GPT-Live (voir `api/voice-preview.ts`). Le contrat est donc que
+  // CHAQUE voix du catalogue peut être écoutée — et que la route qui le permet
+  // existe réellement, avec le bon modèle et la bonne voix.
+  //
+  // Ce qui reste interdit, et qui est vérifié plus bas : servir un fichier ou un
+  // échantillon d'un AUTRE modèle. Les voix de GPT-Live ne sont pas celles de la
+  // synthèse vocale, et un aperçu qui ne correspond pas à la voix est un mensonge.
+  for (const voice of listVoices()) {
+    assert.equal(
+      voice.previewAvailable,
+      false,
+      `${voice.id} : aucun fichier audio n'est livré, donc rien ne doit l'annoncer`,
+    );
   }
-  pass("catalogue : aucun aperçu annoncé sans fichier audio réel dans public/voices");
+  pass("catalogue : aucun fichier audio annoncé — les aperçus passent par une session réelle");
+
+  {
+    const routeFile = path.join("api", "voice-preview.ts");
+    assert.ok(existsSync(routeFile), "la route d'aperçu api/voice-preview.ts doit exister");
+    const route = readFileSync(routeFile, "utf8");
+    const configFile = path.join("api", "_previewConfig.ts");
+    assert.ok(existsSync(configFile), "la configuration d'aperçu doit exister");
+    const config = readFileSync(configFile, "utf8");
+
+    // La session d'aperçu DOIT utiliser le modèle Live et la voix de la
+    // conversation, sinon l'échantillon ne prouve rien sur la voix choisie.
+    assert.match(config, /LIVE_MODEL/, "la config d'aperçu utilise le modèle Live");
+    assert.match(config, /audio:\s*\{\s*output:\s*\{\s*voice:\s*voice\.id/, "la config d'aperçu envoie la voix demandée");
+    // On teste le CODE, pas les commentaires : le fichier explique justement en
+    // prose pourquoi il n'utilise PAS l'endpoint de synthèse, et cette
+    // explication nomme les modèles qu'il refuse.
+    const routeCode = route
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .split("\n")
+      .map((line) => line.split("//")[0])
+      .join("\n");
+    assert.ok(
+      !/tts-1|gpt-4o-mini-tts|\/audio\/speech/.test(routeCode),
+      "l'aperçu ne doit jamais appeler un autre modèle de synthèse",
+    );
+    assert.match(
+      routeCode,
+      /\/live\/sessions/,
+      "l'aperçu négocie une vraie session Live",
+    );
+    // Une session facturée doit être bornée et refermée.
+    assert.match(route, /PROVIDER_TIMEOUT_MS/, "l'appel fournisseur est borné");
+    pass("aperçus : session GPT-Live réelle, modèle et voix de la conversation, jamais un autre TTS");
+
+    // Le client d'aperçu : borné, refermé, sans secret, et il ne laisse pas une
+    // session ouverte à facturer du silence.
+    const hookFile = path.join("src", "lib", "useVoicePreview.js");
+    assert.ok(existsSync(hookFile), "le hook d'aperçu doit exister");
+    const hook = readFileSync(hookFile, "utf8");
+    assert.match(hook, /MAX_SAMPLE_MS/, "la durée d'écoute est bornée");
+    assert.match(hook, /closeSession/, "la session est refermée");
+    assert.match(hook, /revokeObjectURL/, "les URLs de blob audio sont libérés");
+    assert.match(hook, /SILENCE_TIMEOUT_MS/, "un silence anormal ne facture pas indéfiniment");
+    // Le rejeu est le cœur du dispositif : un échantillon déjà obtenu ne doit
+    // jamais rouvrir une session facturée.
+    assert.match(hook, /recordingsRef/, "un cache d'échantillons existe");
+    assert.match(hook, /onstop/, "le Blob n'est bâti qu'après onstop");
+    assert.match(hook, /RECORDER_STOP_TIMEOUT_MS/, "un onstop manquant ne bloque pas l'interface");
+    assert.match(hook, /element\.src = url/, "le blob est réellement assigné à un lecteur");
+    assert.ok(!/api\.openai\.com/.test(hook), "le navigateur n'appelle jamais OpenAI directement");
+    assert.ok(!/sk-/.test(hook), "aucune clé dans le client");
+    pass("aperçus : client borné, cache de rejeu, onstop attendu, blobs libérés, aucun secret");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Aperçus : limitation serveur RÉELLE, pas une garde côté navigateur
+  // ---------------------------------------------------------------------------
+  {
+    const U = "aaaaaaaa-1111-4111-8111-111111111111";
+    const V = "bbbbbbbb-2222-4222-8222-222222222222";
+    const t0 = 1_700_000_000_000;
+
+    resetPreviewLimiter();
+    for (let i = 0; i < PREVIEW_LIMIT_DEFAULT; i += 1) {
+      assert.equal(consumePreviewCredit(U, { nowMs: t0 }).ok, true, `crédit ${i + 1}/${PREVIEW_LIMIT_DEFAULT}`);
+    }
+    const refused = consumePreviewCredit(U, { nowMs: t0 });
+    assert.equal(refused.ok, false, "au-delà de la limite, refus");
+    assert.ok(refused.retryAfterSeconds > 0, "le refus indique un délai");
+    pass(`aperçus : limite serveur de ${PREVIEW_LIMIT_DEFAULT}/jour appliquée, au-delà refusé`);
+
+    // Un refus ne consomme rien, et n'ouvre donc aucune session.
+    const left = previewCreditsLeft(U, { nowMs: t0 });
+    consumePreviewCredit(U, { nowMs: t0 });
+    assert.equal(previewCreditsLeft(U, { nowMs: t0 }), left, "un refus ne consomme pas");
+    pass("aperçus : un refus ne consomme aucun crédit");
+
+    // Isolation entre comptes : épuiser A ne bloque pas B.
+    assert.equal(consumePreviewCredit(V, { nowMs: t0 }).ok, true, "compte B intact");
+    pass("aperçus : la limite est par compte, pas globale");
+
+    // La fenêtre se rouvre.
+    resetPreviewLimiter();
+    for (let i = 0; i < PREVIEW_LIMIT_DEFAULT; i += 1) consumePreviewCredit(U, { nowMs: t0 });
+    assert.equal(consumePreviewCredit(U, { nowMs: t0 }).ok, false);
+    assert.equal(
+      consumePreviewCredit(U, { nowMs: t0 + PREVIEW_WINDOW_MS + 1 }).ok,
+      true,
+      "la fenêtre se rouvre après 24 h (même fenêtre que le compteur partagé)",
+    );
+    pass("aperçus : la fenêtre de limitation se rouvre après 24 h");
+    resetPreviewLimiter();
+
+    // La fenêtre mémoire et la fenêtre de la base doivent être LA MÊME valeur.
+    // Deux fenêtres pour un même budget = deux sources de vérité.
+    assert.equal(PREVIEW_WINDOW_MS, 24 * 60 * 60 * 1000, "la fenêtre mémoire est d'un jour");
+    assert.equal(PREVIEW_DAILY_LIMIT, PREVIEW_LIMIT_DEFAULT, "mémoire et base partagent la même limite");
+    pass("aperçus : la mémoire et la base partagent la même limite et la même fenêtre");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Aperçus : le compteur partagé (base) est l'AUTORITÉ, et il échoue fermé
+  // ---------------------------------------------------------------------------
+  {
+    const U = "cccccccc-3333-4333-8333-333333333333";
+    const ENV = { url: "https://example.supabase.co", anonKey: "anon", serviceRoleKey: "service-role-secret" };
+    const realFetch = globalThis.fetch;
+
+    // ── RPC accordée ────────────────────────────────────────────────────────
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [{ ok: true, used: 7, limit: 40, remaining: 33, reset_at: "2026-12-06T00:00:00+00:00" }],
+    });
+    let verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.ok, true, "la RPC accordée donne un crédit");
+    assert.equal(verdict.remaining, 33, "le solde renvoyé est celui de la base");
+    pass("aperçus/base : crédit accordé, solde lu depuis la RPC (pas depuis la mémoire)");
+
+    // ── La requête elle-même : identité du jeton, clé service role, limite ──
+    let seen = null;
+    globalThis.fetch = async (url, init) => {
+      seen = { url, init };
+      return { ok: true, status: 200, json: async () => [{ ok: true, used: 1, remaining: 39 }] };
+    };
+    await claimPreview(ENV, U);
+    assert.match(seen.url, /\/rest\/v1\/rpc\/preview_claim$/, "la route appelle bien la RPC");
+    assert.equal(seen.init.headers.apikey, ENV.serviceRoleKey, "la clé service role authentifie l'appel");
+    const body = JSON.parse(seen.init.body);
+    assert.equal(body.p_user_id, U, "p_user_id vient du compte vérifié passé par la route");
+    assert.equal(body.p_limit, PREVIEW_DAILY_LIMIT, "la limite est décidée par le serveur, jamais par le client");
+    pass("aperçus/base : RPC appelée avec le compte vérifié et une limite décidée côté serveur");
+
+    // ── RPC refusée : plafond atteint ───────────────────────────────────────
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => [{ ok: false, kind: "preview_limit", used: 40, limit: 40, reset_at: "2026-12-06T00:00:00+00:00" }],
+    });
+    verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.ok, false);
+    assert.equal(verdict.reason, "preview_limit", "le plafond atteint est distingué d'une panne");
+    pass("aperçus/base : plafond journalier atteint → refus explicite (pas une panne)");
+
+    // ── FAIL-CLOSED : la base répond une erreur ─────────────────────────────
+    globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({ message: "boom" }) });
+    verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.ok, false);
+    assert.equal(verdict.reason, "store_unavailable", "une erreur de la base refuse l'aperçu");
+    pass("aperçus/base : FAIL-CLOSED sur erreur de la base — aucun crédit accordé");
+
+    // ── FAIL-CLOSED : la base est injoignable ───────────────────────────────
+    globalThis.fetch = async () => { throw new Error("network down"); };
+    verdict = await claimPreview(ENV, U);
+    assert.equal(verdict.reason, "store_unavailable", "une base injoignable refuse l'aperçu");
+    pass("aperçus/base : FAIL-CLOSED sur base injoignable — aucun crédit accordé");
+
+    // ── FAIL-CLOSED : réponse vide ou de forme inconnue ─────────────────────
+    for (const shape of [[], [{}], [{ ok: false }], null]) {
+      globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => shape });
+      verdict = await claimPreview(ENV, U);
+      assert.equal(verdict.reason, "store_unavailable", `forme inconnue ${JSON.stringify(shape)} → refus`);
+    }
+    pass("aperçus/base : une réponse de forme inconnue est traitée comme une panne, jamais comme un accord");
+
+    // ── Délai dépassé ───────────────────────────────────────────────────────
+    globalThis.fetch = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    verdict = await claimPreview(ENV, U, { timeoutMs: 20 });
+    assert.equal(verdict.reason, "store_unavailable", "un dépassement de délai refuse l'aperçu");
+    pass("aperçus/base : délai dépassé → FAIL-CLOSED");
+
+    globalThis.fetch = realFetch;
+
+    // ── La clé service role ne fuit jamais dans une erreur ──────────────────
+    const store = readFileSync(new URL("../server/previewStore.ts", import.meta.url), "utf8");
+    assert.ok(
+      !/detail:.*serviceRoleKey|detail:.*apikey/.test(store),
+      "aucune erreur ne cite la clé de service",
+    );
+    assert.match(store, /preview_claim/, "le nom de la RPC est explicite");
+    pass("aperçus/base : aucune erreur ne peut citer la clé service role");
+
+    // ── Retry-After calculé depuis reset_at, pas deviné ─────────────────────
+    const now = Date.parse("2026-12-05T23:00:00Z");
+    assert.equal(retryAfterSeconds("2026-12-06T00:00:00Z", now), 3600, "Retry-After exact depuis reset_at");
+    assert.ok(retryAfterSeconds("pas une date", now) > 0, "une date illisible retombe sur minuit UTC");
+    pass("aperçus/base : Retry-After exact depuis reset_at, avec repli sûr");
+  }
+
+  // ---------------------------------------------------------------------------
+  // Aperçus : la route exige une identité, et ne fuit rien
+  // ---------------------------------------------------------------------------
+  {
+    const route = readFileSync(new URL("../api/voice-preview.ts", import.meta.url), "utf8");
+    assert.match(route, /authorizeRequest\(/, "la route s'appuie sur le contrôle d'accès existant");
+    assert.match(route, /consumePreviewCredit\(/, "la route consomme un crédit serveur");
+    assert.match(route, /status\(429\)/, "le dépassement répond 429");
+    assert.match(route, /Retry-After/, "le dépassement annonce un délai");
+    // Aucune confiance dans une limite fournie par le client.
+    assert.ok(
+      !/body\.(maxSampleSeconds|limit|quota)/.test(route),
+      "la route ne lit aucune limite fournie par le client",
+    );
+    // Le jeton brut ne part jamais chez le fournisseur.
+    assert.ok(
+      !/Authorization:\s*`Bearer \$\{.*token/i.test(route),
+      "le jeton de l'utilisateur n'est jamais transmis au fournisseur",
+    );
+    assert.ok(!route.includes("providerSessionId"), "l'identifiant de session fournisseur n'est pas exposé");
+    pass("aperçus : identité obligatoire, crédit serveur, 429 + Retry-After, aucune limite client");
+
+    // ── La base est l'autorité, et elle est consultée AVANT le fournisseur ──
+    assert.match(route, /claimPreview\(/, "la route interroge le compteur partagé");
+    assert.match(route, /consumePreviewCredit\(/, "le rideau mémoire est conservé");
+    const posMemory = route.indexOf("consumePreviewCredit(");
+    const posStore = route.indexOf("claimPreview(");
+    const posProvider = route.indexOf("/live/sessions");
+    assert.ok(posMemory < posStore, "le rideau mémoire passe avant la base");
+    assert.ok(posStore < posProvider, "la base est consultée AVANT tout appel facturé");
+    pass("aperçus : mémoire puis base puis fournisseur — ordre des verrous vérifié");
+
+    // ── FAIL-CLOSED : 503 quand le compteur est indisponible ────────────────
+    assert.match(route, /limiter_unavailable/, "un compteur indisponible a son propre code");
+    assert.match(
+      route,
+      // 220 → 900 : le bloc entre la détection et le refus s'est enrichi d'un
+      // commentaire et du remboursement du crédit. La propriété vérifiée est
+      // inchangée — le 503 doit précéder tout appel fournisseur — seule la
+      // distance textuelle entre les deux augmente.
+      /reason === "store_unavailable"[\s\S]{0,900}status\(503\)/,
+      "un compteur indisponible répond 503 avant l'appel fournisseur",
+    );
+    pass("aperçus : compteur indisponible → 503 fail-closed, jamais d'appel OpenAI");
+
+    // ── L'identité vient du jeton, jamais du corps ──────────────────────────
+    assert.match(
+      route,
+      /claimPreview\(accessEnv, access\.userId/,
+      "le compteur reçoit l'identifiant VÉRIFIÉ par authorizeRequest",
+    );
+    assert.ok(
+      !/claimPreview\([^)]*body\./.test(route),
+      "aucun identifiant lu depuis le corps de la requête",
+    );
+    pass("aperçus : identité exclusivement issue du jeton authentifié");
+
+    // ── La clé service role ne part jamais au navigateur ────────────────────
+    assert.ok(
+      !/json\(\{[^}]*serviceRoleKey/.test(route),
+      "aucune réponse ne sérialise la clé service role",
+    );
+    assert.ok(!/SUPABASE_SERVICE_ROLE_KEY/.test(route), "la route ne manipule pas la clé directement");
+    pass("aperçus : la clé service role reste dans server/previewStore.ts");
+
+    // ── Une erreur FOURNISSEUR ne rembourse pas le crédit ───────────────────
+    // Le crédit est pris AVANT l'appel : un 502/504 ne le rend pas. C'est ce qui
+    // empêche un client de rejouer indéfiniment une requête qui échoue tard.
+    //
+    // ── MAIS un refus AVANT l'appel n'a rien coûté ─────────────────────────
+    // Cette assertion interdisait tout remboursement, indistinctement. Elle
+    // avait raison sur le premier cas et tort sur le second : quand le compteur
+    // partagé est illisible, AUCUNE session n'est ouverte, donc aucun crédit ne
+    // doit être payé. Sans remboursement, chaque clic sur une voix consommait
+    // 1 des 40 crédits pour un aperçu qui n'a jamais existé.
+    //
+    // La règle est donc désormais SPÉCIFIQUE : le remboursement n'est autorisé
+    // QUE dans la branche `store_unavailable`, et nulle part ailleurs.
+    assert.ok(
+      !/renderPreviewCredit|claimRelease/.test(route),
+      "aucun mécanisme de remboursement générique après un échec fournisseur",
+    );
+    const refundSites = [...route.matchAll(/refundPreviewCredit\(/g)].map((m) => m.index);
+    assert.equal(refundSites.length, 1, "le remboursement n'existe qu'en un seul endroit");
+    const storeBranch = route.indexOf('reason === "store_unavailable"');
+    const providerCall = route.indexOf("/live/sessions");
+    assert.ok(
+      refundSites[0] > storeBranch && refundSites[0] < providerCall,
+      "le remboursement est DANS la branche store_unavailable, avant tout appel",
+    );
+    // Et aucun remboursement dans le bloc de l'appel fournisseur.
+    const catchAfterProvider = route.slice(providerCall);
+    assert.ok(
+      !/refundPreviewCredit\(/.test(catchAfterProvider),
+      "un échec fournisseur ne rembourse JAMAIS le crédit",
+    );
+    assert.ok(
+      !/previewsLeft: credit\.remaining/.test(route),
+      "le solde annoncé est celui de la base, pas de la mémoire",
+    );
+    pass("aperçus : un échec fournisseur ne rembourse pas le crédit (plafond non contournable)");
+
+    // ── Aucun objet Voice Live touché par cette route ───────────────────────
+    // On teste le CODE EXÉCUTABLE, pas les commentaires : la route cite
+    // `voice_usage_daily` précisément pour dire qu'elle n'y touche pas.
+    const routeCode = route.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    assert.ok(
+      !/voice_usage_daily|voice_reserve|voice_settle|voice_refund/.test(routeCode),
+      "la route n'exécute aucun appel aux quotas vocaux",
+    );
+    assert.ok(!/subscription/i.test(routeCode), "la route ne touche aucun abonnement");
+    pass("aperçus : aucun quota Voice Live ni abonnement n'est touché (code exécutable vérifié)");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6bis. /api/voice-preview — l'ordre des verrous et le fail-closed, de bout en bout
+// ---------------------------------------------------------------------------
+{
+  const PREVIEW_USER = USER;
+  /**
+   * Offre SDP réaliste.
+   *
+   * Ce fixture était un SDP de quatre lignes, sans section `m=audio` ni
+   * candidat ICE : il ne franchissait la route que parce que celle-ci ne
+   * vérifiait rien. Depuis que `/api/voice-session` ET `/api/voice-preview`
+   * valident la forme, il faut une offre qui en soit vraiment une — sinon ce
+   * test mesure un chemin que le navigateur ne produit jamais.
+   */
+  const OFFER = [
+    "v=0",
+    "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+    "s=-",
+    "t=0 0",
+    "a=group:BUNDLE 0",
+    "a=ice-ufrag:8hhY",
+    "a=ice-pwd:asd88fgpdd777uzjYhagZg",
+    "a=fingerprint:sha-256 11:22:33:44:55:66:77:88",
+    "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+    "c=IN IP4 0.0.0.0",
+    "a=mid:0",
+    "a=sendrecv",
+    "a=candidate:1 1 udp 2130706431 192.168.1.10 54321 typ host",
+  ].join("\r\n") + "\r\n";
+
+  // Fabriques locales : ce bloc vit avant les stubs de la section 6, il ne doit
+  // dépendre d'aucune définition déclarée plus bas (zone morte temporelle).
+  const previewProvider = () =>
+    new Response(
+      JSON.stringify({ session: { id: "live_sess_preview" }, transport: { type: "webrtc", sdp: "v=0\r\n" } }),
+      { status: 201, headers: { "Content-Type": "application/json" } },
+    );
+  const previewPlan = () => [
+    { user_id: PREVIEW_USER, plan: "pro", status: "active", current_period_ends_at: days(20) },
+  ];
+  const previewResponse = () => {
+    const out = { status: 0, body: null, headers: {} };
+    const response = {
+      status(code) { out.status = code; return response; },
+      json(body) { out.body = body; return response; },
+      setHeader(name, value) { out.headers[name] = value; },
+    };
+    return { res: response, out };
+  };
+
+  /**
+   * Stub dédié : la RPC `preview_claim` répond ce qu'on veut, OpenAI répond une
+   * session. On compte les appels FOURNISSEUR : c'est la seule preuve qui compte,
+   * puisqu'un aperçu coûte de l'argent précisément au moment de cet appel.
+   */
+  function installPreviewStub({ claim, supabaseDown = false }) {
+    const calls = { claim: 0, live: 0, claimBody: null, claimInit: null };
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      if (url.includes("/rest/v1/rpc/preview_claim")) {
+        calls.claim += 1;
+        calls.claimBody = init.body ? JSON.parse(String(init.body)) : null;
+        calls.claimInit = init;
+        if (supabaseDown) throw new Error("supabase unreachable");
+        return new Response(JSON.stringify([claim]), {
+          status: 200, headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/auth/v1/user")) {
+        return new Response(
+          JSON.stringify({ id: PREVIEW_USER, email: "client@veyvro.test", email_confirmed_at: "2026-10-01T00:00:00.000Z" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/rest/v1/subscriptions")) {
+        return new Response(JSON.stringify(previewPlan()), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.startsWith("https://api.openai.test")) {
+        calls.live += 1;
+        return previewProvider();
+      }
+      throw new Error(`unexpected outbound call: ${url}`);
+    };
+    return calls;
+  }
+
+  async function callPreview({ token = TOKEN, voice = "brise" } = {}) {
+    const { res, out } = previewResponse();
+    await voicePreviewHandler(
+      { method: "POST", headers: token ? { authorization: `Bearer ${token}` } : {}, body: { sdp: OFFER, voice } },
+      res,
+    );
+    return out;
+  }
+
+  applyEnv();
+  resetPreviewLimiter();
+
+  // ── Chemin heureux : la RPC accorde, le fournisseur est appelé UNE fois ──
+  {
+    const calls = installPreviewStub({ claim: { ok: true, used: 1, limit: 40, remaining: 39, reset_at: "2026-12-06T00:00:00+00:00" } });
+    const out = await callPreview();
+    assert.equal(out.status, 200, `aperçu accordé → 200 (reçu ${out.status})`);
+    assert.equal(calls.claim, 1, "la RPC est interrogée une fois");
+    assert.equal(calls.live, 1, "le fournisseur est appelé une fois");
+    assert.equal(out.body.previewsLeft, 39, "le solde annoncé vient de la base");
+    assert.equal(out.body.sampleVoice, "brise", "la voix réellement utilisée est annoncée");
+    pass("aperçu/route : crédit accordé → 200, fournisseur appelé une fois, solde issu de la base");
+  }
+
+  // ── Plafond journalier atteint : 429, et AUCUN appel fournisseur ────────
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: { ok: false, kind: "preview_limit", used: 40, limit: 40, reset_at: "2026-12-06T00:00:00+00:00" } });
+    const out = await callPreview();
+    assert.equal(out.status, 429, `plafond atteint → 429 (reçu ${out.status})`);
+    assert.equal(out.body.code, "preview_daily_limit");
+    assert.equal(calls.live, 0, "AUCUN appel fournisseur quand le plafond est atteint");
+    assert.ok(out.headers["Retry-After"], "un Retry-After est annoncé");
+    pass("aperçu/route : plafond atteint → 429, zéro appel OpenAI, Retry-After fourni");
+  }
+
+  // ── FAIL-CLOSED : Supabase injoignable → 503, AUCUN appel fournisseur ───
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: null, supabaseDown: true });
+    const out = await callPreview();
+    assert.equal(out.status, 503, `base injoignable → 503 (reçu ${out.status})`);
+    assert.equal(out.body.code, "limiter_unavailable");
+    assert.equal(calls.live, 0, "AUCUN appel OpenAI quand le compteur est indisponible");
+    pass("aperçu/route : Supabase injoignable → 503 fail-closed, zéro appel OpenAI");
+  }
+
+  // ── La RPC reçoit l'identité VÉRIFIÉE par le jeton ──────────────────────
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: { ok: true, used: 1, limit: 40, remaining: 39, reset_at: "" } });
+    await callPreview();
+    assert.equal(calls.claimBody.p_user_id, PREVIEW_USER, "p_user_id est l'identité du jeton");
+    assert.equal(calls.claimBody.p_limit, 40, "la limite de 40 est décidée par le serveur");
+    pass("aperçu/route : la RPC reçoit l'identité du jeton vérifié et la limite serveur de 40");
+  }
+
+  // ── Le corps de la requête ne peut pas choisir le compte ────────────────
+  {
+    resetPreviewLimiter();
+    const calls = installPreviewStub({ claim: { ok: true, used: 1, limit: 40, remaining: 39, reset_at: "" } });
+    const { res, out } = previewResponse();
+    await voicePreviewHandler(
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}` },
+        // Un client hostile tente de consommer le budget d'un AUTRE compte.
+        body: { sdp: OFFER, voice: "brise", user_id: "99999999-9999-4999-8999-999999999999", userId: "99999999-9999-4999-8999-999999999999", limit: 99999 },
+      },
+      res,
+    );
+    assert.equal(calls.claimBody.p_user_id, PREVIEW_USER, "un user_id dans le corps est ignoré");
+    assert.equal(calls.claimBody.p_limit, 40, "une limite dans le corps est ignorée");
+    pass("aperçu/route : user_id et limit envoyés par le client sont ignorés");
+  }
+
+  // ── Une erreur OpenAI ne rembourse pas le crédit : le plafond tient ─────
+  {
+    resetPreviewLimiter();
+    resetPreviewLimiter();
+    let claims = 0;
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input);
+      if (url.includes("/rest/v1/rpc/preview_claim")) {
+        claims += 1;
+        return new Response(JSON.stringify([{ ok: true, used: claims, limit: 40, remaining: 40 - claims, reset_at: "" }]), { status: 200 });
+      }
+      if (url.includes("/auth/v1/user")) {
+        return new Response(JSON.stringify({ id: PREVIEW_USER, email: "c@v.test", email_confirmed_at: "2026-10-01T00:00:00.000Z" }), { status: 200 });
+      }
+      if (url.includes("/rest/v1/subscriptions")) return new Response(JSON.stringify(previewPlan()), { status: 200 });
+      // OpenAI échoue : la session ne s'ouvre pas.
+      if (url.startsWith("https://api.openai.test")) return new Response("nope", { status: 500 });
+      throw new Error(`unexpected: ${url}`);
+    };
+    const out = await callPreview();
+    assert.equal(out.status, 502, `erreur fournisseur → 502 (reçu ${out.status})`);
+    assert.equal(claims, 1, "le crédit AVANT l'appel a bien été consommé une fois");
+    pass("aperçu/route : une erreur OpenAI après réservation ne rembourse pas (plafond non contournable)");
+  }
+
+  restoreEnv();
 }
 
 // ---------------------------------------------------------------------------
@@ -715,7 +1231,30 @@ function installStub({ rows = [], provider = defaultProvider, store } = {}) {
 }
 
 /** Offre SDP minimale : la route ne fait que la transmettre. */
-const OFFER_SDP = "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\n";
+/**
+ * Offre SDP réaliste — et non plus les quatre lignes d'autrefois.
+ *
+ * L'ancienne valeur (`v=0` + `o=` + `s=` + `t=`) n'était une offre que parce que
+ * rien ne vérifiait sa forme : elle n'a ni section `m=audio`, ni candidat ICE.
+ * C'est précisément le type de charge que le fournisseur rejetait par
+ * « failed to unmarshal SDP: EOF ». Le fixture doit désormais être une VRAIE
+ * offre, sinon ces tests ne mesurent plus le chemin réel.
+ */
+const OFFER_SDP = [
+  "v=0",
+  "o=- 4611731400430051336 2 IN IP4 127.0.0.1",
+  "s=-",
+  "t=0 0",
+  "a=group:BUNDLE 0",
+  "a=ice-ufrag:8hhY",
+  "a=ice-pwd:asd88fgpdd777uzjYhagZg",
+  "a=fingerprint:sha-256 11:22:33:44:55:66:77:88",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+  "c=IN IP4 0.0.0.0",
+  "a=mid:0",
+  "a=sendrecv",
+  "a=candidate:1 1 udp 2130706431 192.168.1.10 54321 typ host",
+].join("\r\n") + "\r\n";
 
 /**
  * Réponse fournisseur par défaut : une session ouverte.
@@ -794,6 +1333,78 @@ function decouvertePlan() {
     pass("/api/voice-session : offre absente ou démesurée refusée avant tout appel");
   }
 
+  // ── Les QUATRE causes de refus, avec le vrai gestionnaire ────────────────
+  //
+  // L'ancien contrôle ne distinguait que « vide » et « trop long ». Un SDP de
+  // 36 caractères sans `m=audio` passait donc pour une offre valide — c'est
+  // précisément la charge que le fournisseur rejetait par « unmarshal SDP:
+  // EOF ». Chaque cause doit maintenant être nommée ET bloquer l'appel.
+  {
+    const causes = [
+      { label: "absente", body: { voice: "brise" }, problem: "missing" },
+      { label: "vide", body: { sdp: "", voice: "brise" }, problem: "empty" },
+      { label: "espaces", body: { sdp: "  \r\n ", voice: "brise" }, problem: "empty" },
+      { label: "malformée (pas de m=)", body: { sdp: "v=0\r\ns=-\r\n", voice: "brise" }, problem: "malformed" },
+      {
+        label: "incomplète (aucun candidat ICE)",
+        body: { sdp: "v=0\r\no=- 1 2 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\n", voice: "brise" },
+        problem: "incomplete",
+      },
+      {
+        label: "type inattendu (objet)",
+        body: { sdp: { sdp: OFFER_SDP }, voice: "brise" },
+        problem: "missing",
+      },
+    ];
+    for (const cause of causes) {
+      const calls = installStub({ rows: proPlan() });
+      const out = await callSession({ body: cause.body });
+      assert.equal(out.status, 400, `offre ${cause.label} → 400 (reçu ${out.status})`);
+      assert.equal(out.body.code, "invalid_offer", `offre ${cause.label} → code`);
+      assert.equal(out.body.problem, cause.problem, `offre ${cause.label} → cause nommée`);
+      assert.ok(typeof out.body.trace === "string" && out.body.trace.length >= 8, `offre ${cause.label} → trace`);
+      assert.equal(out.body.stage, "api", `offre ${cause.label} → étape`);
+      assert.equal(calls.live.length, 0, `offre ${cause.label} : aucun appel fournisseur`);
+      assert.equal(
+        calls.store.reserved(USER) + calls.store.consumed(USER),
+        0,
+        `offre ${cause.label} : aucun quota réservé`,
+      );
+    }
+    pass("/api/voice-session : les six formes d'offre invalide sont refusées, nommées, tracées");
+  }
+
+  // ── Une offre valide traverse : le SDP part TEL QUEL ────────────────────
+  {
+    const calls = installStub({ rows: proPlan() });
+    const out = await callSession({ body: { sdp: OFFER_SDP, voice: "brise", trace: "v-testtrace1" } });
+    assert.equal(out.status, 201, `offre valide → 201 (reçu ${out.status})`);
+    assert.equal(calls.live.length, 1, "le fournisseur est appelé une fois");
+    const sent = calls.live[0];
+    assert.equal(sent.body.transport.type, "webrtc");
+    // ── BYTE POUR BYTE, CRLF final compris ────────────────────────────────
+    // L'assertion précédente comparait à `OFFER_SDP.trim()` : elle rognait des
+    // deux côtés et passait donc même quand le serveur amputait le SDP de sa
+    // terminaison — la cause exacte du `unmarshal SDP: EOF` du fournisseur.
+    assert.equal(
+      sent.body.transport.sdp,
+      OFFER_SDP,
+      "le SDP transmis est identique OCTET POUR OCTET à celui reçu",
+    );
+    assert.ok(
+      sent.body.transport.sdp.endsWith("\r\n"),
+      "le CRLF final est conservé jusqu'au fournisseur",
+    );
+    assert.equal(
+      sent.body.transport.sdp.length,
+      OFFER_SDP.length,
+      "aucune troncature entre la réception et l'envoi",
+    );
+    pass("/api/voice-session : offre valide transmise telle quelle, sans troncature");
+  }
+
+
+
   // Formule sans voix (Découverte) : refus 403 sans appel fournisseur.
   {
     resetQuotas();
@@ -823,7 +1434,9 @@ function decouvertePlan() {
     assert.equal(sent.body.session.audio.output.voice, "marin");
     assert.equal(sent.body.transport.type, "webrtc");
     // L'offre est transmise telle quelle, à l'espace de fin près.
-    assert.equal(sent.body.transport.sdp, OFFER_SDP.trim(), "l'offre du navigateur est transmise telle quelle");
+    // Byte pour byte : comparer à `OFFER_SDP.trim()` masquait la perte du CRLF.
+    assert.equal(sent.body.transport.sdp, OFFER_SDP, "l'offre du navigateur est transmise telle quelle");
+    assert.ok(sent.body.transport.sdp.endsWith("\r\n"), "la terminaison CRLF survit jusqu'au fournisseur");
     assert.equal(sent.headers.Authorization, "Bearer sk-test-provider-key", "la clé est utilisée côté serveur");
     assert.ok(!JSON.stringify(out.body).includes("sk-test"), "la réponse ne contient jamais la clé");
     assert.ok(!JSON.stringify(out.body).includes("VEYVRO_SYSTEM_PROMPT"));
@@ -1703,14 +2316,18 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
   assert.deepEqual(apiFiles.sort(), [
     "voice-end.ts",
     "voice-heartbeat.ts",
+    "voice-preview.ts",
     "voice-profiles.ts",
+    // Route de constat : elle ne fait que LIRE des présences de variables.
+    // Elle est listée ici pour que toute nouvelle route doive être déclarée.
+    "voice-readiness.ts",
     "voice-session.ts",
   ]);
   for (const file of apiFiles) {
     const source = readFileSync(new URL(`../api/${file}`, import.meta.url), "utf8");
     assert.match(source, /export default async function handler/, `${file} exporte un handler par défaut`);
   }
-  pass("périmètre : trois routes vocales, chacune avec un handler par défaut");
+  pass("périmètre : cinq routes vocales, chacune avec un handler par défaut");
 
   // `_liveConfig.ts` n'est pas une route : le préfixe souligné le retire du routage Vercel.
   assert.ok(existsSync(new URL("../api/_liveConfig.ts", import.meta.url)));
@@ -1924,18 +2541,25 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
   );
   pass("sécurité : le client ne peut imposer ni modèle, ni consignes, ni délégation");
 
-  // La transcription de la parole utilisateur est demandée explicitement :
-  // sans elle, la mémoire vocale ne contiendrait que les réponses de VEYVRO.
+  // ── La transcription n'est PAS un champ de session ─────────────────────────
+  //
+  // Ce test affirmait l'inverse : il exigeait `audio.input.transcription` dans
+  // la config envoyée. C'était un champ de la Realtime API, absent du schéma
+  // GPT-Live, et le fournisseur répondait 400. Le garde-fou est donc INVERSE :
+  // la config ne doit pas le contenir.
+  //
+  // La transcription de l'appelant existe quand même nativement dans GPT-Live
+  // (`session.input_transcript.*`) : rien n'est perdu.
   const configSource = readFileSync(new URL("../api/_liveConfig.ts", import.meta.url), "utf8");
   assert.ok(
-    /input:\s*{\s*transcription:\s*{\s*model:/.test(configSource),
-    "la session demande la transcription de l'entrée audio",
+    !/input:\s*{\s*transcription:/.test(configSource),
+    "la session n'envoie pas audio.input.transcription (champ Realtime, refusé par GPT-Live)",
   );
   assert.ok(
-    /LIVE_TRANSCRIPTION_MODEL/.test(configSource),
-    "le modèle de transcription vient du catalogue, pas d'une chaîne en dur",
+    !/audio:\s*{\s*\n?\s*output:[^}]*input:/.test(configSource),
+    "audio ne contient que output",
   );
-  pass("contexte : la transcription de la parole utilisateur est demandée par la session");
+  pass("contexte : aucune config de transcription inventée (GPT-Live transcrit nativement)");
 
   // Le changement de voix ferme ET règle l'ancienne session avant d'en ouvrir
   // une nouvelle. L'ordre est vérifiable dans le code : `restartWithVoice`

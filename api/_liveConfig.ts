@@ -23,8 +23,9 @@ import VEYVRO_SYSTEM_PROMPT from "../server/veyvroSystemPrompt.js";
 import {
   LIVE_DELEGATION_EFFORT,
   LIVE_DELEGATION_MODEL,
+  LIVE_DELEGATION_PARALLEL_TOOL_CALLS,
+  LIVE_DELEGATION_TOOLS,
   LIVE_MODEL,
-  LIVE_TRANSCRIPTION_MODEL,
   type LiveVoice,
 } from "../server/ai/voiceCatalog.js";
 import type { ProviderMessage } from "../server/ai/provider.js";
@@ -96,20 +97,13 @@ DELEGATED BACKEND CHANNEL
 export type LiveSessionConfig = {
   model: string;
   instructions: string;
+  // UNIQUEMENT `output`. Le schéma GPT-Live (`MediaSessionConfig`, POST
+  // /v1/live/sessions) n'expose que `audio.output.voice` : WebRTC et SIP
+  // négocient le format sur le transport. `audio.input.transcription` appartient
+  // à la Realtime API et n'existe pas ici — l'envoyer faisait répondre 400
+  // « La demande de session vocale est invalide » au fournisseur.
   audio: {
     output: { voice: string };
-    /**
-     * Transcription de la parole de l'utilisateur.
-     *
-     * Sans elle, le serveur n'a AUCUN moyen de connaître ce que l'utilisateur a
-     * dit : le data channel ne transporte alors que la parole de l'assistant.
-     * L'historique transmis à la session suivante (après un changement de voix)
-     * ne contiendrait donc que les réponses de VEYVRO, et le fil serait perdu —
-     * exactement le défaut à corriger.
-     *
-     * `whisper-1` est le modèle de transcription documenté pour l'entrée audio.
-     */
-    input: { transcription: { model: string } };
   };
   delegation: {
     type: "responses";
@@ -117,6 +111,8 @@ export type LiveSessionConfig = {
       model: string;
       instructions: string;
       reasoning: { effort: string };
+      parallel_tool_calls: boolean;
+      tools?: ReadonlyArray<{ type: string }>;
     };
   };
   store: boolean;
@@ -135,9 +131,10 @@ export type LiveSessionConfig = {
  *     not kept for forking.
  *   • no `audio.format` — WebRTC negotiates the format during connection; the
  *     documentation says to leave it out of WebRTC requests.
- *   • `audio.input.transcription` — requested explicitly. The server cannot
- *     know what the user said otherwise, and the conversation memory that
- *     survives a voice change is built from those transcriptions.
+ *   • NO `audio.input` — GPT-Live's session schema has no input audio
+ *     configuration. GPT-Live transcripts the caller itself and streams
+ *     `session.input_transcript.delta`; asking for a transcription model is a
+ *     Realtime API concept and is rejected with HTTP 400 here.
  */
 export function buildLiveSessionConfig(voice: LiveVoice): LiveSessionConfig {
   const instructions = `${VEYVRO_SYSTEM_PROMPT}\n\n${CONVERSATION_INSTRUCTIONS}`;
@@ -148,10 +145,7 @@ export function buildLiveSessionConfig(voice: LiveVoice): LiveSessionConfig {
   return {
     model: LIVE_MODEL,
     instructions,
-    audio: {
-      output: { voice: voice.id },
-      input: { transcription: { model: LIVE_TRANSCRIPTION_MODEL } },
-    },
+    audio: { output: { voice: voice.id } },
     delegation: {
       type: "responses",
       responses: {
@@ -161,6 +155,10 @@ export function buildLiveSessionConfig(voice: LiveVoice): LiveSessionConfig {
         // only states what belongs to the backend.
         instructions: `${VEYVRO_SYSTEM_PROMPT}\n\n${BACKEND_INSTRUCTIONS}`,
         reasoning: { effort: LIVE_DELEGATION_EFFORT },
+        // Séquentiel : un seul appel d'outil à la fois, pour que la réponse
+        // parlée ne s'appuie jamais sur un résultat encore en vol.
+        parallel_tool_calls: LIVE_DELEGATION_PARALLEL_TOOL_CALLS,
+        tools: LIVE_DELEGATION_TOOLS,
       },
     },
     store: false,
