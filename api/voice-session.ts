@@ -45,8 +45,11 @@ import {
  *   1. authentication — an anonymous caller must not consume anything;
  *   2. voice id validation — an unknown id is replaced by the default, and the
  *      fact is reported so the client can correct its stored preference;
- *   3. plan rights — `voiceMinutesPerDay === 0` refuses before any provider
- *      call, so a Découverte request costs nothing;
+ *   3. plan rights — the allowance comes from the plan table, and a plan with
+ *      no usable allowance refuses before any provider call, so a refused
+ *      request costs nothing. Voice Live is now part of EVERY plan, Découverte
+ *      included: the plan sets how long a session may last, not whether one may
+ *      start;
  *   4. quota reservation — seconds are reserved up front, IN POSTGRES, so the
  *      reservation is atomic and shared by every instance (migration
  *      20261125164744_voice_usage.sql). The database also refuses a second open session
@@ -701,8 +704,10 @@ export default async function handler(request: ApiRequest, response: ApiResponse
     });
   }
 
-  // Reserved atomically in Postgres. A Découverte account is refused here, by
-  // `voice_not_in_plan`, before any provider call.
+  // Reserved atomically in Postgres. The allowance is the plan's — 10 minutes on
+  // Découverte and Plus, 30 on Pro — so every plan can open a session. Only an
+  // allowance that is zero (or under the 60-second reservation floor) is refused,
+  // by `voice_not_in_plan`, before any provider call.
   let reservation: Awaited<ReturnType<typeof reserveVoiceSeconds>>;
   try {
     reservation = await reserveVoiceSeconds(storeEnv, {
@@ -739,7 +744,7 @@ export default async function handler(request: ApiRequest, response: ApiResponse
           : 429;
     const error =
       reservation.kind === "voice_not_in_plan"
-        ? "La conversation vocale fait partie des formules VEYVRO Plus et Pro. / Voice conversation is part of the VEYVRO Plus and Pro plans."
+        ? "Votre formule n'inclut pas de conversation vocale. / Voice conversation is not included in your plan."
         : reservation.kind === "voice_session_open"
           ? "Une conversation vocale est déjà en cours sur ce compte. Terminez-la avant d'en ouvrir une autre. / A voice conversation is already running on this account."
           : `Vous avez atteint votre quota vocal de ${Math.floor(reservation.limitSeconds / 60)} minutes pour aujourd'hui. Il revient à minuit UTC. / You have reached your daily voice allowance of ${Math.floor(reservation.limitSeconds / 60)} minutes. It resets at midnight UTC.`;
