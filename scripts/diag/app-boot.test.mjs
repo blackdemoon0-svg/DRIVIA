@@ -218,5 +218,77 @@ pass(`bundle lu : ${(bundle.length / 1024).toFixed(0)} Ko`)
   env.restore()
 }
 
+// ===========================================================================
+// 5. Écran de démarrage : visible tout de suite, retiré si l'app démarre
+// ===========================================================================
+//
+// Une page blanche pendant le chargement donne l'impression d'un site mort. Le
+// HTML contient donc un écran de démarrage ÉCRIT DANS LE HTML : il s'affiche
+// avant même le téléchargement du script.
+{
+  assert.ok(html.includes('id="boot-splash"'), 'le HTML contient un écran de démarrage')
+  assert.ok(html.includes('data-app-ready'), 'un signal de démarrage est prévu')
+  assert.ok(/VEYVRO met trop de temps/.test(html), 'un filet de sécurité existe si rien ne démarre')
+  pass('écran de démarrage présent dans le HTML, avec filet de sécurité')
+}
+
+// ===========================================================================
+// 6. Le filet parle quand l'application ne rend rien, et se taît sinon
+// ===========================================================================
+{
+  const scripts = [...html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)]
+  const bootScript = scripts[scripts.length - 1][2]
+
+  const lancer = async ({ pret }) => {
+    const env = installFakeBrowser()
+    const w = env.window
+    w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+    globalThis.window = w
+    globalThis.document = env.document
+    env.document.documentElement.innerHTML =
+      '<head></head><body><div id="root"></div>' +
+      '<div id="boot-splash" style="opacity:1"><div id="boot-msg"></div><div id="boot-spinner"></div><div id="boot-mark"></div></div>' +
+      '</body>'
+    new Function(bootScript)()
+    if (pret) env.document.documentElement.setAttribute('data-app-ready', 'true')
+    await new Promise((resolve) => setTimeout(resolve, pret ? 600 : 4300))
+    const splash = env.document.getElementById('boot-splash')
+    const message = (env.document.getElementById('boot-msg')?.textContent || '').trim()
+    env.restore()
+    return { splashPresent: Boolean(splash), message }
+  }
+
+  // Application saine : l'écran de chargement disparaît.
+  const sain = await lancer({ pret: true })
+  assert.equal(sain.splashPresent, false, "l'écran de démarrage est retiré quand l'application démarre")
+  pass("application saine : l'écran de démarrage disparaît")
+
+  // Application qui ne rend rien : le filet s'exprime au lieu de tourner à vide.
+  const muet = await lancer({ pret: false })
+  assert.ok(/trop de temps/.test(muet.message), `le filet explique la panne : ${muet.message}`)
+  assert.ok(/Recharger/.test(muet.message), 'un bouton de rechargement est proposé')
+  pass('application muette : un message explicite remplace la page bloquée')
+}
+
+// ===========================================================================
+// 7. Configuration Vercel : sous-routes et cache du HTML
+// ===========================================================================
+{
+  const vercel = JSON.parse(readFileSync(new URL('../../vercel.json', import.meta.url), 'utf8'))
+  const sources = (vercel.rewrites || []).map((r) => r.source)
+  // Sans règle SPA, une sous-route renvoie une page 404 au lieu de l'application.
+  assert.ok(
+    sources.some((s) => s.includes('(?!api/)') || s === '/(.*)' || s === '/:path*'),
+    `une règle de repli SPA existe : ${sources.join(', ')}`,
+  )
+  // Le HTML ne doit pas être mis en cache durablement, sinon un ancien bundle
+  // continue d'être servi après un déploiement.
+  const entetes = (vercel.headers || []).filter((h) => h.source === '/index.html' || h.source === '/')
+  assert.ok(entetes.length > 0, 'des en-têtes sont définis pour le HTML')
+  const cache = entetes.flatMap((h) => h.headers).find((h) => h.key === 'Cache-Control')
+  assert.ok(/max-age=0/.test(cache.value), `le HTML est revalidé à chaque visite : ${cache.value}`)
+  pass('Vercel : repli SPA présent et HTML revalidé (pas de vieux bundle servi)')
+}
+
 console.log(`\n${checks} contrôles de démarrage passés.`)
 console.log('Ce test exécute le bundle de production dans un DOM : il attrape les pannes de montage, pas la mise en page CSS.')

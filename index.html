@@ -43,7 +43,86 @@
     <title>VEYVRO — Assistant IA automobile : devis, voyants, comparatifs</title>
   </head>
   <body>
+    <!--
+      ÉCRAN DE DÉMARRAGE ET FILET DE SÉCURITÉ
+
+      Le contenu est écrit DANS le HTML, pas en JavaScript : il s'affiche donc
+      immédiatement, avant même que le script ne soit téléchargé et exécuté. Une
+      page qui reste blanche pendant le chargement donne l'impression d'un site
+      mort.
+
+      Le script ci-dessous est le filet : si l'application n'a toujours rien
+      rendu au bout de 4 secondes, il remplace l'écran de chargement par un
+      message explicite. Mieux vaut un diagnostic lisible qu'une page qui tourne
+      indéfiniment sans dire pourquoi.
+    -->
     <div id="root"></div>
+    <div id="boot-splash" role="status" aria-live="polite" style="position:fixed;inset:0;z-index:9999;display:grid;place-items:center;background:radial-gradient(120% 90% at 50% 0%,#142b21 0%,#0a0f0c 55%,#2a0d12 100%);transition:opacity .35s ease">
+      <div style="text-align:center;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;color:#efe7d2">
+        <div id="boot-mark" style="font-size:15px;font-weight:800;letter-spacing:.36em;text-transform:uppercase;background:linear-gradient(100deg,#f7e6a8,#d4af37 45%,#a8801f);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;margin-bottom:14px">VEYVRO</div>
+        <div id="boot-spinner" style="width:26px;height:26px;margin:0 auto;border-radius:50%;border:2px solid rgba(212,175,55,.22);border-top-color:#d4af37;animation:boot-spin .8s linear infinite"></div>
+        <p id="boot-msg" style="margin:16px 0 0;font-size:12.5px;line-height:1.5;color:#b9b3a4;max-width:420px;padding:0 20px">Chargement de VEYVRO…</p>
+      </div>
+    </div>
+    <style>
+      @keyframes boot-spin { to { transform: rotate(360deg) } }
+      /* Respect de prefers-reduced-motion : pas de rotation imposée. */
+      @media (prefers-reduced-motion: reduce) {
+        #boot-spinner { animation: none; border-top-color: rgba(212,175,55,.22) }
+      }
+    </style>
+    <script>
+      (function () {
+        var SPLASH = 'boot-splash'
+        // L'application met `data-app-ready` sur <html> dès son premier rendu.
+        function appReady() {
+          return document.documentElement.getAttribute('data-app-ready') === 'true'
+        }
+        function hide() {
+          var splash = document.getElementById(SPLASH)
+          if (!splash) return
+          splash.style.opacity = '0'
+          setTimeout(function () { splash.parentNode && splash.parentNode.removeChild(splash) }, 400)
+        }
+        function show(message, detail) {
+          var spinner = document.getElementById('boot-spinner')
+          if (spinner) spinner.style.display = 'none'
+          var mark = document.getElementById('boot-mark')
+          if (mark) mark.style.webkitTextFillColor = '#f0908f'
+          var msg = document.getElementById('boot-msg')
+          if (msg) {
+            msg.innerHTML = ''
+            var strong = document.createElement('strong')
+            strong.style.cssText = 'display:block;color:#ffd9d3;font-size:13.5px;margin-bottom:6px'
+            strong.textContent = message
+            msg.appendChild(strong)
+            if (detail) {
+              var small = document.createElement('span')
+              small.style.cssText = 'display:block;font-size:11px;color:#8e897c;word-break:break-word'
+              small.textContent = detail
+              msg.appendChild(small)
+            }
+            var retry = document.createElement('button')
+            retry.textContent = 'Recharger'
+            retry.style.cssText = 'margin-top:14px;padding:8px 20px;border-radius:999px;border:1px solid rgba(212,175,55,.45);background:rgba(212,175,55,.12);color:#f7e6a8;font-size:12.5px;cursor:pointer'
+            retry.onclick = function () { location.reload() }
+            msg.appendChild(retry)
+          }
+        }
+        // Un échec du script est signalé tout de suite, sans attendre les 4 s.
+        window.addEventListener('error', function (event) {
+          if (appReady()) return
+          var detail = event && event.message ? String(event.message) : ''
+          show('Le chargement de l’interface a échoué.', detail)
+        })
+        setTimeout(function () {
+          if (appReady()) { hide(); return }
+          show('VEYVRO met trop de temps à démarrer.', 'Le script de l’application n’a pas rendu l’interface. Rechargez la page ; si le problème persiste, c’est un incident signalé.')
+        }, 4000)
+        // Si l'application démarre, on retire l'écran de chargement.
+        setInterval(function () { if (appReady()) hide() }, 120)
+      })()
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
