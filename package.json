@@ -48,6 +48,7 @@
     "test:preview-signal": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-signal.test.mjs",
     "test:voice-visualizer": "tsx scripts/diag/voice-visualizer.test.mjs",
     "test:voice-visualizer-pixels": "tsx scripts/diag/voice-visualizer-pixels.test.mjs",
+    "test:app-boot": "node scripts/diag/app-boot.test.mjs",
     "test:voice-stage": "tsx scripts/diag/voice-stage.test.mjs",
     "test:speaker": "tsx scripts/diag/speaker-detection.test.mjs",
     "test:voice-gate": "tsx scripts/diag/voice-gate.test.mjs"

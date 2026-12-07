@@ -55,18 +55,39 @@ export default function App() {
     [chat.messages]
   )
 
+  const hasMessages = chat.messages.length > 0
+  const isChatSurface = view === 'chat'
+
+  const navigate = useCallback((next) => {
+    setView(next)
+    setSidebarOpen(false)
+  }, [])
+
   /**
    * Le visiteur qui touche une commande vocale est envoyé vers la connexion.
    *
    * `mode` distingue « se connecter » de « créer un compte » : les deux boutons
    * de l'invitation ne mènent pas au même écran.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * POURQUOI CE BLOC EST ICI ET NON PLUS HAUT
+   *
+   * Il utilisait `navigate` dans ses dépendances alors que `navigate` était
+   * déclaré trente lignes PLUS BAS. `const` est soumis à la zone morte
+   * temporelle : au premier rendu, l'évaluation du tableau `[navigate]` lève
+   * « Cannot access before initialization ».
+   *
+   * L'application entière ne montait donc pas. Le navigateur n'affichait que le
+   * fond décoratif vert et rouge du body — exactement l'écran vide signalé.
+   * Toute l'interface manquait, pas seulement le visualiseur.
+   * ───────────────────────────────────────────────────────────────────────────
    */
   const requireSignIn = useCallback(
     (mode) => {
       setAuthMode(mode === 'signup' ? 'signup' : 'signin')
       navigate('auth')
     },
-    [navigate]
+    [navigate],
   )
 
   const voiceSlot = useMemo(
@@ -79,16 +100,8 @@ export default function App() {
         onRequireSignIn={user ? undefined : requireSignIn}
       />
     ),
-    [user, session, accessToken, voiceHistory, composerDisabled, requireSignIn]
+    [user, session, accessToken, voiceHistory, composerDisabled, requireSignIn],
   )
-
-  const hasMessages = chat.messages.length > 0
-  const isChatSurface = view === 'chat'
-
-  const navigate = useCallback((next) => {
-    setView(next)
-    setSidebarOpen(false)
-  }, [])
 
   const focusComposer = useCallback(() => {
     setTimeout(() => textareaRef.current?.focus(), 60)
