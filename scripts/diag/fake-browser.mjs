@@ -339,6 +339,7 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
   const createFakeGL = ({ strict = true } = {}) => {
     const calls = {
       drawArrays: [],
+      drawElements: [],
       uniform1f: [],
       uniform3fv: [],
       clear: 0,
@@ -364,6 +365,10 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
       ONE_MINUS_SRC_ALPHA: 12,
       COLOR_BUFFER_BIT: 13,
       DEPTH_BUFFER_BIT: 14,
+      ELEMENT_ARRAY_BUFFER: 15,
+      UNSIGNED_SHORT: 16,
+      TRIANGLES: 17,
+      VERSION: 18,
       INVALID_ENUM: 0x0500,
       INVALID_VALUE: 0x0501,
       INVALID_OPERATION: 0x0502,
@@ -395,6 +400,11 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
       getAttribLocation(_, name) {
         calls.order.push(`getAttribLocation:${name}`)
         if (strict && !linked) return -1
+        // `__unusedAttributes` reproduit le comportement du vrai compilateur :
+        // un attribut déclaré mais jamais utilisé est absent du programme lié,
+        // et son emplacement vaut -1. C'est exactement le défaut qui a rendu le
+        // visualiseur invisible dans l'application.
+        if ((globalThis.__fakeGlUnusedAttributes || []).includes(name)) return -1
         if (!locationCache.attrib.has(name)) locationCache.attrib.set(name, locationCache.attrib.size)
         return locationCache.attrib.get(name)
       },
@@ -433,6 +443,8 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
       uniform1f(loc, value) {
         calls.currentUniforms = calls.currentUniforms || {}
         calls.currentUniforms[loc] = value
+        // Le nom est conservé : les tests peuvent ainsi vérifier un uniforme
+        // précis (uScale, uLevel) et pas seulement « un nombre a été transmis ».
         calls.uniform1f.push([loc, value])
       },
       uniform3fv(loc, value) {
@@ -449,6 +461,16 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
           seed: calls.currentUniforms?.uSeed ?? null,
           opacity: calls.currentUniforms?.uOpacity ?? null,
           pointSize: calls.currentUniforms?.uPointSize ?? null,
+        })
+      },
+      drawElements(mode, count, type, offset) {
+        calls.drawElements.push({
+          mode,
+          count,
+          offset,
+          level: calls.currentUniforms?.uLevel ?? null,
+          opacity: calls.currentUniforms?.uOpacity ?? null,
+          seed: calls.currentUniforms?.uSeed ?? null,
         })
       },
       getError() {

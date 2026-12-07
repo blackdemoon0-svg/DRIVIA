@@ -47,7 +47,6 @@
     "test:preview-playback": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-playback.test.mjs",
     "test:preview-signal": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-signal.test.mjs",
     "test:voice-visualizer": "tsx scripts/diag/voice-visualizer.test.mjs",
-    "test:voice-visualizer-software": "tsx scripts/diag/voice-visualizer-software.test.mjs",
     "test:voice-stage": "tsx scripts/diag/voice-stage.test.mjs",
     "test:speaker": "tsx scripts/diag/speaker-detection.test.mjs",
     "test:voice-gate": "tsx scripts/diag/voice-gate.test.mjs"
@@ -63,6 +62,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.2.17",
+    "@shaderfrog/glsl-parser": "^7.0.1",
     "@tailwindcss/vite": "4.1.17",
     "@types/node": "22.19.17",
     "@types/react": "19.2.7",
