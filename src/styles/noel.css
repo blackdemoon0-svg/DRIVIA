@@ -969,3 +969,224 @@ textarea:focus {
   .message-content { border-width: 1px; border-color: rgba(212, 175, 55, 0.5); }
   .action-card { border-color: rgba(212, 175, 55, 0.5); }
 }
+
+/* ============================================================
+   17. MODE VOCAL IMMERSIF — scène 3D
+
+   Le panneau s'ajoute À CÔTÉ des contrôles existants. Il ne les
+   cache, ne les désactive et ne les remplace jamais : le bouton
+   Voice Live, le sélecteur de voix, l'aperçu audio et « Terminer »
+   restent tous présents et fonctionnels.
+   ============================================================ */
+.vl-stage {
+  position: fixed;
+  top: calc(50% + var(--topbar-h) / 2);
+  left: calc(50% + var(--sidebar-w) / 2);
+  transform: translate(-50%, -50%);
+  z-index: 70;
+  width: min(560px, calc(100vw - 36px));
+  padding: 18px 18px 14px;
+  border-radius: 26px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(20, 80, 58, 0.5) 0%, transparent 62%),
+    radial-gradient(100% 80% at 50% 100%, rgba(125, 18, 32, 0.42) 0%, transparent 65%),
+    linear-gradient(165deg, rgba(13, 22, 17, 0.96), rgba(6, 10, 7, 0.98));
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  box-shadow:
+    0 40px 100px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(247, 230, 168, 0.1),
+    0 0 70px rgba(212, 175, 55, 0.12);
+  backdrop-filter: blur(26px) saturate(1.2);
+  -webkit-backdrop-filter: blur(26px) saturate(1.2);
+  outline: none;
+  animation: vl-stage-in 0.42s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+@keyframes vl-stage-in {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.94); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+/* Filet d'or qui souligne le bord supérieur du panneau */
+.vl-stage::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 14%; right: 14%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(247, 230, 168, 0.9), transparent);
+  border-radius: 999px;
+}
+
+.vl-stage-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 6px;
+}
+.vl-stage-brand {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12px; font-weight: 750; letter-spacing: 0.14em;
+  text-transform: uppercase;
+  background: var(--x-grad-gold);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.vl-stage-brand-sep { opacity: 0.5; }
+.vl-stage-voice {
+  font-weight: 500; letter-spacing: 0.04em; text-transform: none;
+  color: var(--x-cream-3); -webkit-text-fill-color: var(--x-cream-3);
+}
+.vl-stage-close {
+  background: rgba(212, 175, 55, 0.08);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  color: var(--x-cream-2);
+  border-radius: 999px; padding: 4px 12px;
+  font-size: 11.5px; letter-spacing: 0.04em;
+  transition: all 0.22s ease;
+}
+.vl-stage-close:hover {
+  background: rgba(212, 175, 55, 0.18);
+  border-color: rgba(247, 230, 168, 0.5);
+  color: var(--x-gold-100);
+}
+
+/* ── La scène ── */
+.vl-viz {
+  position: relative;
+  width: 100%;
+  height: 280px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 20px;
+}
+.vl-viz-canvas {
+  width: 100%; height: 100%;
+  display: block;
+  /* Un halo derrière la forme : la profondeur se lit mieux qu'un point isolé
+     sur du noir. */
+  filter: drop-shadow(0 0 30px rgba(212, 175, 55, 0.2));
+}
+.vl-viz--assistant .vl-viz-canvas {
+  filter: drop-shadow(0 0 34px rgba(190, 30, 45, 0.32));
+}
+.vl-viz--user .vl-viz-canvas {
+  filter: drop-shadow(0 0 30px rgba(212, 175, 55, 0.3));
+}
+
+/* Repli sans WebGL : une sphère CSS qui pulse sur la variable --lvl, mise à
+   jour par le même analyseur. La forme change, pas la vérité de la mesure. */
+.vl-viz-fallback {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+}
+.vl-viz-orb {
+  width: 140px; height: 140px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fdf6d8, #d4af37 42%, #8f6d1c 72%, #3a070d 100%);
+  box-shadow: 0 0 60px rgba(212, 175, 55, 0.5), inset 0 0 40px rgba(0, 0, 0, 0.4);
+  animation: vl-orb-breathe 3.6s ease-in-out infinite;
+}
+.vl-viz--assistant .vl-viz-orb {
+  background: radial-gradient(circle at 34% 30%, #ffd0c6, #be1e2d 45%, #7d1220 74%, #3a070d 100%);
+  box-shadow: 0 0 60px rgba(190, 30, 45, 0.55), inset 0 0 40px rgba(0, 0, 0, 0.4);
+}
+@keyframes vl-orb-breathe {
+  0%, 100% { transform: scale(0.94); opacity: 0.9; }
+  50%      { transform: scale(1.06); opacity: 1; }
+}
+
+.vl-viz-label {
+  position: absolute;
+  bottom: 8px; left: 0; right: 0;
+  margin: 0;
+  text-align: center;
+  font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--x-cream-3);
+  transition: color 0.3s ease;
+}
+.vl-viz--user .vl-viz-label { color: var(--x-gold-300); }
+.vl-viz--assistant .vl-viz-label { color: #f0908f; }
+
+/* ── Témoins de mesure ──
+   Ils ne s'allument que si un analyseur produit réellement des valeurs : c'est
+   la preuve visuelle que l'animation suit un flux audio et non une sinusoïde. */
+.vl-stage-meters {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin: 2px 0 10px;
+  font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--x-cream-3);
+}
+.vl-meter-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: rgba(164, 156, 139, 0.35);
+  transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+.vl-meter-dot.is-on {
+  background: var(--x-gold-400);
+  box-shadow: 0 0 10px rgba(212, 175, 55, 0.9);
+}
+.vl-meter-label { margin-right: 8px; }
+
+/* ── Contrôles du panneau ── */
+.vl-stage-controls {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin-top: 4px;
+}
+.vl-stage-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.3);
+  background: rgba(13, 22, 17, 0.8);
+  color: var(--x-cream-2);
+  font-size: 13px; font-weight: 600;
+  transition: all 0.22s ease;
+}
+.vl-stage-btn:hover {
+  border-color: rgba(247, 230, 168, 0.55);
+  background: rgba(212, 175, 55, 0.12);
+  color: var(--x-gold-100);
+  transform: translateY(-1px);
+}
+.vl-stage-btn.is-on {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.2), rgba(20, 80, 58, 0.22));
+  border-color: rgba(247, 230, 168, 0.5);
+  color: var(--x-gold-100);
+}
+.vl-stage-btn.is-stop {
+  background: linear-gradient(135deg, rgba(190, 30, 45, 0.3), rgba(125, 18, 32, 0.24));
+  border-color: rgba(212, 175, 55, 0.4);
+  color: var(--x-gold-100);
+}
+.vl-stage-btn.is-stop:hover {
+  background: linear-gradient(135deg, rgba(217, 43, 58, 0.42), rgba(158, 20, 36, 0.34));
+  border-color: rgba(247, 230, 168, 0.6);
+}
+
+.vl-stage-foot {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--x-cream-3);
+}
+
+/* ── Mobile : le panneau occupe la largeur, la scène reste haute ── */
+@media (max-width: 768px) {
+  .vl-stage {
+    left: 50%;
+    width: calc(100vw - 24px);
+    padding: 14px 14px 12px;
+    border-radius: 22px;
+  }
+  .vl-viz { height: 220px; }
+  .vl-stage-btn { padding: 9px 14px; font-size: 12.5px; }
+}
+
+/* ── Mouvement réduit : la scène reste, l'animation cesse ──
+   Le WebGL est déjà figé (le temps n'avance plus) ; on coupe ici ce qui reste. */
+@media (prefers-reduced-motion: reduce) {
+  .vl-stage,
+  .vl-viz-orb {
+    animation: none !important;
+  }
+  .vl-stage-btn:hover,
+  .vl-stage-close:hover { transform: none; }
+}

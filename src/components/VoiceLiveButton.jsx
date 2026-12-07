@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useVoiceLive } from '../lib/useVoiceLive'
 import { useVoicePreference } from '../lib/useVoicePreference'
 import VoicePicker from './VoicePicker'
+import VoiceStage from './VoiceStage'
 import { MicIcon, MicOffIcon } from './Icons'
 
 // Bouton de conversation vocale, posé à côté de la barre de saisie.
@@ -19,6 +20,7 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
   const {
     voices,
     selected,
+    current: currentVoice,
     loading,
     saving,
     error: preferenceError,
@@ -33,6 +35,10 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
   const [pickerOpen, setPickerOpen] = useState(false)
   const [notice, setNotice] = useState(null)
   const [substitutedVoice, setSubstitutedVoice] = useState(null)
+  // Le panneau immersif s'ouvre au démarrage de la session (voir `handleStart`),
+  // pas au montage : rien ne doit s'afficher tant qu'aucune conversation n'a
+  // commencé. Il reste fermable — « Masquer » rend le fil sans raccrocher.
+  const [stageOpen, setStageOpen] = useState(false)
 
   const {
     status,
@@ -45,6 +51,9 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
     toggleMic,
     restartWithVoice,
     supported,
+    micStream,
+    remoteStream,
+    transcript,
   } = useVoiceLive({
     accessToken,
     voice: selected,
@@ -61,6 +70,25 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
   // L'élément audio doit exister dans le DOM pour recevoir la piste distante, et
   // un navigateur sans WebRTC doit le dire au lieu d'afficher un bouton mort.
   const unsupported = notice ?? (supported ? null : "La conversation vocale n'est pas prise en charge par ce navigateur.")
+
+  /**
+   * Démarrage de la session : on ouvre le panneau immersif.
+   *
+   * L'ouverture accompagne `start()` : le panneau gère lui-même l'état de
+   * connexion, il a donc quelque chose à montrer dès la première milliseconde —
+   * un indicateur de chargement sur une scène déjà dessinée, jamais un cadre
+   * vide. Si le démarrage échoue, le panneau se replace de lui-même sur l'état
+   * d'erreur, puisque son affichage est conditionné à `live || connecting`.
+   */
+  const handleStart = async () => {
+    setStageOpen(true)
+    await start()
+  }
+
+  const handleStop = async () => {
+    setStageOpen(false)
+    await stop()
+  }
 
   /**
    * Choix d'une voix, y compris en cours de conversation.
@@ -114,7 +142,7 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
           <button
             type="button"
             className="composer-icon-button"
-            onClick={() => start()}
+            onClick={handleStart}
             disabled={disabled || !supported || noVoiceAllowance}
             aria-label={
               noVoiceAllowance
@@ -144,10 +172,21 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
             >
               {micEnabled ? <MicIcon size={19} /> : <MicOffIcon size={19} />}
             </button>
+            {!stageOpen && (
+              <button
+                type="button"
+                className="composer-icon-button"
+                onClick={() => setStageOpen(true)}
+                aria-label="Afficher la visualisation du mode vocal"
+                title="Afficher la visualisation"
+              >
+                ⋯
+              </button>
+            )}
             <button
               type="button"
               className="voice-live-stop"
-              onClick={stop}
+              onClick={handleStop}
               aria-label="Terminer la conversation vocale"
             >
               Terminer
@@ -201,6 +240,25 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
           {quota.limitMinutes} min.
         </p>
       ) : null}
+
+      {/*
+        Panneau immersif : il s'ajoute À CÔTÉ des contrôles, il ne les remplace
+        pas. Le bouton Voice Live, le sélecteur de voix, l'aperçu audio et
+        « Terminer » restent tous présents et fonctionnels.
+      */}
+      <VoiceStage
+        open={stageOpen && (live || connecting)}
+        onClose={() => setStageOpen(false)}
+        micStream={micStream}
+        remoteStream={remoteStream}
+        transcript={transcript}
+        status={status}
+        micEnabled={micEnabled}
+        onToggleMic={toggleMic}
+        onStop={handleStop}
+        voiceLabel={currentVoice?.label}
+        quota={quota}
+      />
 
       {pickerOpen && (
         <VoicePicker
