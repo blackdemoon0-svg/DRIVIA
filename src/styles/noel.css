@@ -642,7 +642,13 @@ textarea:focus {
 .x-snow {
   position: fixed;
   inset: 0;
-  z-index: 1;
+  /* z-index 0 explicitement : le décor doit rester DERRIÈRE le contenu.
+     L'interface (.app-main) est en z-index 1, la sidebar en 40. Se fier au
+     seul ordre du DOM marcherait aujourd'hui, mais se casserait silencieusement
+     dès qu'un composant changerait de place — et la neige passerait devant le
+     texte. Un z-index négatif serait pire : il placerait le décor derrière le
+     fond opaque de la scène, donc invisible. */
+  z-index: 0;
   pointer-events: none;
   overflow: hidden;
   contain: strict;
@@ -696,7 +702,8 @@ textarea:focus {
 .x-sparkle {
   position: fixed;
   inset: 0;
-  z-index: 1;
+  /* Même raisonnement que la neige : derrière le contenu. */
+  z-index: 0;
   pointer-events: none;
   overflow: hidden;
   contain: strict;
@@ -712,9 +719,13 @@ textarea:focus {
   animation: x-sparkle-twinkle 7s ease-in-out infinite, x-sparkle-drift 30s linear infinite;
   opacity: 0.5;
 }
+/* L'éclat passe par l'OPACITÉ, pas par un filtre.
+   `filter: brightness()` sur un calque plein écran force le navigateur à
+   recomposer et reflouter toute la surface à chaque image. L'opacité, elle,
+   est confiée au compositeur : coût quasi nul, rendu identique à l'œil. */
 @keyframes x-sparkle-twinkle {
-  0%, 100% { filter: brightness(0.85); }
-  50% { filter: brightness(1.55); }
+  0%, 100% { opacity: 0.38; }
+  50% { opacity: 0.68; }
 }
 @keyframes x-sparkle-drift {
   from { transform: translate3d(0, 0, 0); }
@@ -734,8 +745,11 @@ textarea:focus {
     radial-gradient(45% 50% at 70% 30%, rgba(190, 30, 45, 0.22) 0%, transparent 70%),
     radial-gradient(35% 40% at 50% 70%, rgba(212, 175, 55, 0.16) 0%, transparent 70%);
   filter: blur(40px);
+  /* Le flou est STATIQUE (peint une fois) : seule l'opacité et l'échelle
+     bougent, deux propriétés que le compositeur anime sans repeindre. */
   animation: x-aurora-breathe 18s ease-in-out infinite;
   opacity: 0.85;
+  will-change: opacity, transform;
 }
 @keyframes x-aurora-breathe {
   0%, 100% { opacity: 0.72; transform: translateX(-50%) scale(1); }
@@ -759,13 +773,20 @@ textarea:focus {
     rgba(212, 175, 55, 0.4) 75%,
     rgba(247, 230, 168, 0.85) 88%,
     rgba(212, 175, 55, 0) 100%);
-  background-size: 220% 100%;
+  /* Le dégradé est répété une fois de plus que la largeur visible, puis on
+     TRANSLATE le calque lui-même par la largeur d'un motif. `transform` est
+     confié au compositeur, là où `background-position` repeindrait le bandeau
+     à chaque image — sur un élément fixe en haut de l'écran, c'est-à-dire
+     au-dessus de tout le contenu. */
+  background-repeat: repeat-x;
   animation: x-garland-flow 9s linear infinite;
   box-shadow: 0 0 18px rgba(212, 175, 55, 0.5), 0 0 40px rgba(212, 175, 55, 0.22);
+  will-change: transform;
+  overflow: hidden;
 }
 @keyframes x-garland-flow {
-  from { background-position: 0% 0; }
-  to { background-position: -220% 0; }
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
 }
 
 /* ── Ornement : étoile dorée dans l'en-tête d'accueil ── */
@@ -782,15 +803,54 @@ textarea:focus {
 }
 
 /* ── Logo : halo doré qui respire, sans jamais le remplacer ── */
+/* Le halo du logo est PEINT UNE FOIS ; c'est l'opacité d'un halo superposé qui
+   respire. Animer `drop-shadow` obligerait à recalculer le flou du SVG à chaque
+   image — l'un des rares effets qui fait réellement chuter les images par
+   seconde sur mobile. */
 .logo,
 .home-hero .logo-svg,
 .home-hero svg {
   filter: drop-shadow(0 0 20px rgba(212, 175, 55, 0.28));
+}
+.home-hero .logo-svg,
+.home-hero > svg {
   animation: x-logo-glow 6s ease-in-out infinite;
+  will-change: opacity;
 }
 @keyframes x-logo-glow {
-  0%, 100% { filter: drop-shadow(0 0 16px rgba(212, 175, 55, 0.2)); }
-  50% { filter: drop-shadow(0 0 30px rgba(212, 175, 55, 0.42)); }
+  0%, 100% { opacity: 0.94; }
+  50% { opacity: 1; }
+}
+
+/* ── Squelettes de chargement : même éclat, sans repaint ──
+   `smart.css` animait `background-position` sur deux squelettes. Ces surfaces
+   sont petites et brèves, donc le coût restait faible — mais c'est le seul
+   endroit de l'application qui repeignait à chaque image, et la règle est
+   simple : ne pas le faire quand on peut l'éviter.
+   Le dégradé devient un calque translaté en `transform`, rendu exactement
+   identique, composé par le GPU. */
+.sr-visual-skeleton,
+.sr-image-skeleton {
+  position: relative;
+  overflow: hidden;
+}
+.sr-visual-skeleton::after,
+.sr-image-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg,
+    transparent 20%,
+    rgba(212, 175, 55, 0.13) 42%,
+    rgba(247, 230, 168, 0.07) 50%,
+    transparent 72%);
+  animation: x-shimmer-slide 1.4s ease-in-out infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+@keyframes x-shimmer-slide {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(100%, 0, 0); }
 }
 
 /* ── Apparition des messages ── */

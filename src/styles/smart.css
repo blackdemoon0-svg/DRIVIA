@@ -386,9 +386,10 @@
 .sr-visual-skeleton {
   height: 96px; border-radius: var(--radius-sm);
   background: linear-gradient(90deg, rgba(190, 30, 45, 0.07), rgba(190, 30, 45, 0.16), rgba(190, 30, 45, 0.07));
-  background-size: 200% 100%; animation: sr-shimmer 1.3s ease-in-out infinite;
+  /* L'éclat est animé par `transform` dans noel.css (x-shimmer-slide) : plus
+     aucun repaint par image. Le fond reste, il porte la teinte. */
+  background-size: 200% 100%;
 }
-@keyframes sr-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .sr-visual-pending {
   display: flex; align-items: center; gap: 8px;
   font-size: 12.5px; color: var(--text-3);
@@ -493,15 +494,9 @@
     rgba(10, 46, 33, 0.9) 42%,
     rgba(24, 36, 28, 0.9) 62%);
   background-size: 220% 100%;
-  animation: sr-shimmer 1.8s linear infinite;
 }
 .sr-image.is-pending .sr-image-skeleton { position: relative; min-height: 220px; }
 .sr-image-skeleton.is-static { animation: none; }
-
-@keyframes sr-shimmer {
-  0% { background-position: 120% 0; }
-  100% { background-position: -120% 0; }
-}
 
 .sr-image-zoom {
   position: absolute;
