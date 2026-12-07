@@ -46,7 +46,7 @@ const TIER_LABELS = {
 // Une couleur par NATURE de flux. `kind` décide aussi du tracé : un flux
 // d'information se courbe, un flux de matière suit les couloirs.
 const FLOW_STYLE = {
-  energy: { label: 'Énergie électrique', color: '#c084fc', dash: 'none', width: 2.4, kind: 'energy' },
+  energy: { label: 'Énergie électrique', color: '#f0d98c', dash: 'none', width: 2.4, kind: 'energy' },
   mechanical: { label: 'Liaison mécanique', color: '#fbbf24', dash: 'none', width: 2.2, kind: 'mechanical' },
   fluid: { label: 'Fluide', color: '#38bdf8', dash: 'none', width: 2.4, kind: 'fluid' },
   heat: { label: 'Chaleur', color: '#fb7185', dash: '1 4', width: 2, kind: 'heat' },

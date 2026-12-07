@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useVoiceLive } from '../lib/useVoiceLive'
 import { useVoicePreference } from '../lib/useVoicePreference'
 import VoicePicker from './VoicePicker'
+import VoiceStage from './VoiceStage'
+import VoiceSignInNotice from './VoiceSignInNotice'
 import { MicIcon, MicOffIcon } from './Icons'
 
 // Bouton de conversation vocale, posé à côté de la barre de saisie.
@@ -14,11 +16,29 @@ import { MicIcon, MicOffIcon } from './Icons'
 // Rien n'est simulé : si le navigateur ne sait pas faire de WebRTC, le bouton le
 // dit au lieu d'afficher un état « en direct » mensonger.
 
-export default function VoiceLiveButton({ session, accessToken, history = [], disabled = false }) {
+export default function VoiceLiveButton({
+  session,
+  accessToken,
+  history = [],
+  disabled = false,
+  /**
+   * Demandé quand un visiteur touche une commande qui exige un compte.
+   *
+   * L'interface ne décide pas ici de la navigation : elle signale l'intention,
+   * et l'application l'envoie vers l'écran de connexion. Un composant qui
+   * déciderait lui-même de changer d'écran serait impossible à réutiliser.
+   */
+  onRequireSignIn,
+}) {
   const enabled = Boolean(accessToken)
+  // Visiteur non connecté : les commandes restent VISIBLES, mais aucune ne
+  // déclenche d'action facturée. Le serveur refuserait de toute façon ; ici on
+  // évite d'ouvrir le micro, de créer un pair WebRTC et d'envoyer une offre.
+  const requiresSignIn = !enabled
   const {
     voices,
     selected,
+    current: currentVoice,
     loading,
     saving,
     error: preferenceError,
@@ -33,6 +53,19 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
   const [pickerOpen, setPickerOpen] = useState(false)
   const [notice, setNotice] = useState(null)
   const [substitutedVoice, setSubstitutedVoice] = useState(null)
+  // Le panneau immersif s'ouvre au démarrage de la session (voir `handleStart`),
+  // pas au montage : rien ne doit s'afficher tant qu'aucune conversation n'a
+  // commencé. Il reste fermable — « Masquer » rend le fil sans raccrocher.
+  const [stageOpen, setStageOpen] = useState(false)
+  // `null` = fermé ; 'session' ou 'preview' = raison de l'invitation, pour que
+  // le message parle de ce que le visiteur a réellement touché.
+  const [gateReason, setGateReason] = useState(null)
+
+  /** Toute commande exigeant un compte passe par ici. */
+  const requireAccount = (reason) => {
+    setGateReason(reason)
+    onRequireSignIn?.(reason)
+  }
 
   const {
     status,
@@ -45,6 +78,9 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
     toggleMic,
     restartWithVoice,
     supported,
+    micStream,
+    remoteStream,
+    transcript,
   } = useVoiceLive({
     accessToken,
     voice: selected,
@@ -63,6 +99,31 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
   const unsupported = notice ?? (supported ? null : "La conversation vocale n'est pas prise en charge par ce navigateur.")
 
   /**
+   * Démarrage de la session : on ouvre le panneau immersif.
+   *
+   * L'ouverture accompagne `start()` : le panneau gère lui-même l'état de
+   * connexion, il a donc quelque chose à montrer dès la première milliseconde —
+   * un indicateur de chargement sur une scène déjà dessinée, jamais un cadre
+   * vide. Si le démarrage échoue, le panneau se replace de lui-même sur l'état
+   * d'erreur, puisque son affichage est conditionné à `live || connecting`.
+   */
+  const handleStart = async () => {
+    // Garde AVANT tout effet de bord : pas de panneau ouvert, pas de
+    // `getUserMedia`, pas de pair WebRTC, pas d'offre SDP envoyée.
+    if (requiresSignIn) {
+      requireAccount('session')
+      return
+    }
+    setStageOpen(true)
+    await start()
+  }
+
+  const handleStop = async () => {
+    setStageOpen(false)
+    await stop()
+  }
+
+  /**
    * Choix d'une voix, y compris en cours de conversation.
    *
    * Ordre impératif : `restartWithVoice` ferme la session en cours ET la règle
@@ -74,6 +135,19 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
    * la bonne voix même si le parent n'a pas encore re-rendu.
    */
   const handleVoiceSelect = async (voiceId) => {
+    if (requiresSignIn) {
+      // Le choix reste local (cache de l'appareil) : le visiteur peut préparer
+      // sa voix. On ne poste rien au serveur, puisqu'il n'y a pas de compte à
+      // mettre à jour — et on ne fait pas croire non plus que c'est enregistré.
+      const local = await choose(voiceId).catch(() => null)
+      setPickerOpen(false)
+      setNotice(
+        local?.persisted === false
+          ? 'Votre choix est gardé sur cet appareil. Créez un compte pour le conserver partout.'
+          : null,
+      )
+      return
+    }
     const result = await choose(voiceId)
     if (!result.ok) {
       setNotice("La voix a été choisie sur cet appareil, mais n'a pas pu être enregistrée sur le compte.")
@@ -100,8 +174,6 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
   // laisse alors le bouton dans son état par défaut, et le serveur tranche.
   const noVoiceAllowance =
     voiceGranted === false || (voiceGranted === null && voiceMinutesPerDay === 0)
-  if (!enabled) return null
-
   const live = status === 'live'
   const connecting = status === 'connecting'
 
@@ -113,21 +185,25 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
         {!live && !connecting ? (
           <button
             type="button"
-            className="composer-icon-button"
-            onClick={() => start()}
+            className={`composer-icon-button${requiresSignIn ? ' is-locked' : ''}`}
+            onClick={requiresSignIn ? () => requireAccount('session') : handleStart}
             disabled={disabled || !supported || noVoiceAllowance}
             aria-label={
               noVoiceAllowance
                 ? "Conversation vocale indisponible : votre formule n'inclut pas de minutes vocales"
-                : 'Démarrer une conversation vocale'
+                : requiresSignIn
+                  ? 'Conversation vocale — connexion requise'
+                  : 'Démarrer une conversation vocale'
             }
             aria-describedby={noVoiceAllowance ? 'voice-live-allowance' : undefined}
             title={
               noVoiceAllowance
                 ? "Votre formule n'inclut pas de minutes vocales"
-                : supported
-                  ? 'Parler à VEYVRO'
-                  : 'Non pris en charge par ce navigateur'
+                : !supported
+                  ? 'Non pris en charge par ce navigateur'
+                  : requiresSignIn
+                    ? 'Connectez-vous pour parler à VEYVRO'
+                    : 'Parler à VEYVRO'
             }
           >
             <MicIcon size={19} />
@@ -144,10 +220,21 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
             >
               {micEnabled ? <MicIcon size={19} /> : <MicOffIcon size={19} />}
             </button>
+            {!stageOpen && (
+              <button
+                type="button"
+                className="composer-icon-button"
+                onClick={() => setStageOpen(true)}
+                aria-label="Afficher la visualisation du mode vocal"
+                title="Afficher la visualisation"
+              >
+                ⋯
+              </button>
+            )}
             <button
               type="button"
               className="voice-live-stop"
-              onClick={stop}
+              onClick={handleStop}
               aria-label="Terminer la conversation vocale"
             >
               Terminer
@@ -158,12 +245,18 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
           </div>
         )}
 
+        {/*
+          Le sélecteur reste ACCESSIBLE à un visiteur : le serveur renvoie le
+          catalogue sans jeton, précisément pour que le choix puisse se préparer
+          avant de créer un compte. Seul l'aperçu — une vraie génération
+          facturée — demande une connexion.
+        */}
         <button
           type="button"
-          className="voice-live-picker"
+          className={`voice-live-picker${requiresSignIn ? ' is-locked' : ''}`}
           onClick={() => setPickerOpen(true)}
-          aria-label="Changer la voix de VEYVRO"
-          title="Changer la voix"
+          aria-label={requiresSignIn ? 'Choisir une voix — un compte sera nécessaire pour l’écouter' : 'Changer la voix de VEYVRO'}
+          title={requiresSignIn ? 'Choisir une voix — connexion requise pour l’aperçu' : 'Changer la voix'}
         >
           Voix
         </button>
@@ -202,6 +295,45 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
         </p>
       ) : null}
 
+      {/*
+        Panneau immersif : il s'ajoute À CÔTÉ des contrôles, il ne les remplace
+        pas. Le bouton Voice Live, le sélecteur de voix, l'aperçu audio et
+        « Terminer » restent tous présents et fonctionnels.
+      */}
+      <VoiceStage
+        open={stageOpen && (live || connecting)}
+        onClose={() => setStageOpen(false)}
+        micStream={micStream}
+        remoteStream={remoteStream}
+        transcript={transcript}
+        status={status}
+        micEnabled={micEnabled}
+        onToggleMic={toggleMic}
+        onStop={handleStop}
+        voiceLabel={currentVoice?.label}
+        quota={quota}
+      />
+
+      {/*
+        Invitation à se connecter. Elle ne protège rien : elle explique. La
+        protection est côté serveur (`401 auth_required` sans jeton), et la garde
+        ci-dessus évite simplement d'engager une négociation vouée à l'échec.
+      */}
+      {gateReason ? (
+        <VoiceSignInNotice
+          reason={gateReason}
+          onClose={() => setGateReason(null)}
+          onSignIn={() => {
+            setGateReason(null)
+            onRequireSignIn?.('signin')
+          }}
+          onSignUp={() => {
+            setGateReason(null)
+            onRequireSignIn?.('signup')
+          }}
+        />
+      ) : null}
+
       {pickerOpen && (
         <VoicePicker
           voices={voices}
@@ -209,6 +341,8 @@ export default function VoiceLiveButton({ session, accessToken, history = [], di
           accessToken={accessToken}
           onSelect={handleVoiceSelect}
           onClose={() => setPickerOpen(false)}
+          requiresSignIn={requiresSignIn}
+          onRequireSignIn={() => requireAccount('preview')}
           loading={loading}
           saving={saving}
           error={preferenceError}

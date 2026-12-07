@@ -12,7 +12,7 @@ import { memo, useState } from 'react'
 // Le demi-tour est donc visible sans avoir à lire le texte.
 
 const FLOW_STYLE = {
-  request: { label: 'Requête (aller)', color: '#c084fc', dash: 'none' },
+  request: { label: 'Requête (aller)', color: '#f0d98c', dash: 'none' },
   response: { label: 'Réponse (retour)', color: '#34d399', dash: 'none' },
   side: { label: 'Hors trajet', color: '#7dd3fc', dash: '5 4' },
 }

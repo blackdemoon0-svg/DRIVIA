@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { useAuth } from './lib/auth'
 import { useChat } from './lib/useChat'
 import Scene from './components/scene/Scene'
+import ChristmasDecor from './components/ChristmasDecor'
 import Sidebar from './components/Sidebar'
 import Topbar from './components/Topbar'
 import HomeView from './components/HomeView'
@@ -30,10 +31,21 @@ export default function App() {
   const accessToken = session?.access_token ?? null
   const composerDisabled = status === 'loading'
 
-  // Le bouton vocal vit dans la barre de saisie. Il n'est monté que pour une
-  // session authentifiée : la clé OpenAI reste côté serveur, et les invités n'ont
-  // pas de quota vocal. Une seule instance partagée entre les deux écrans, sinon
-  // passer de l'accueil à la conversation couperait la session en cours.
+  // Le bouton vocal vit dans la barre de saisie et il est monté POUR TOUT LE
+  // MONDE, y compris sans compte.
+  //
+  // Pourquoi : une fonctionnalité invisible ne se découvre pas. Un visiteur doit
+  // voir que VEYVRO parle, et que les voix se choisissent — c'est une partie de
+  // ce qu'il vient évaluer. Le composant reste donc affiché, et c'est lui qui
+  // invite à se connecter au clic.
+  //
+  // Cela n'ouvre AUCUN accès : le serveur refuse une session vocale sans jeton
+  // (`401 auth_required`), et un aperçu vocal de la même façon. La clé du
+  // fournisseur ne quitte jamais le serveur. Masquer le bouton n'était donc pas
+  // une protection, seulement une perte de visibilité.
+  //
+  // Une seule instance partagée entre les deux écrans, sinon passer de l'accueil
+  // à la conversation couperait la session en cours.
   const voiceHistory = useMemo(
     () =>
       chat.messages
@@ -43,12 +55,31 @@ export default function App() {
     [chat.messages]
   )
 
+  /**
+   * Le visiteur qui touche une commande vocale est envoyé vers la connexion.
+   *
+   * `mode` distingue « se connecter » de « créer un compte » : les deux boutons
+   * de l'invitation ne mènent pas au même écran.
+   */
+  const requireSignIn = useCallback(
+    (mode) => {
+      setAuthMode(mode === 'signup' ? 'signup' : 'signin')
+      navigate('auth')
+    },
+    [navigate]
+  )
+
   const voiceSlot = useMemo(
-    () =>
-      user ? (
-        <VoiceLiveButton session={session} accessToken={accessToken} history={voiceHistory} disabled={composerDisabled} />
-      ) : null,
-    [user, session, accessToken, voiceHistory, composerDisabled]
+    () => (
+      <VoiceLiveButton
+        session={session}
+        accessToken={accessToken}
+        history={voiceHistory}
+        disabled={composerDisabled}
+        onRequireSignIn={user ? undefined : requireSignIn}
+      />
+    ),
+    [user, session, accessToken, voiceHistory, composerDisabled, requireSignIn]
   )
 
   const hasMessages = chat.messages.length > 0
@@ -149,6 +180,9 @@ export default function App() {
   return (
     <div className={`app-shell${hasMessages && isChatSurface ? ' is-chatting' : ''}`}>
       <Scene />
+      {/* Édition Spéciale Noël : décor commun à tous les écrans, monté une
+          seule fois ici. Comme <Scene/>, il est décoratif et ne capte aucun clic. */}
+      <ChristmasDecor />
       <Sidebar
         view={view}
         onNavigate={navigate}

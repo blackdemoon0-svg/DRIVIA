@@ -9,9 +9,22 @@ import { useVoicePreview } from '../lib/useVoicePreview'
 // voix de la conversation — jamais par un fichier générique, jamais par un autre
 // modèle de synthèse dont les voix ne sont pas celles de GPT-Live.
 
-function VoiceRow({ voice, selected, onSelect, onPreview, playing, loading, previewSupported, cached }) {
+function VoiceRow({
+  voice,
+  selected,
+  onSelect,
+  onPreview,
+  playing,
+  loading,
+  previewSupported,
+  cached,
+  requiresSignIn = false,
+}) {
   const initials = voice.label.slice(0, 1).toUpperCase()
-  const disabled = !previewSupported
+  // Deux causes distinctes de blocage, et deux messages distincts : dire
+  // « votre navigateur ne peut pas » à un visiteur qui doit simplement se
+  // connecter l'enverrait chercher une panne qui n'existe pas.
+  const disabled = !previewSupported || requiresSignIn
   return (
     <li className={`voice-row${selected ? ' is-selected' : ''}`}>
       <button
@@ -45,9 +58,11 @@ function VoiceRow({ voice, selected, onSelect, onPreview, playing, loading, prev
               : `Écouter un aperçu de ${voice.label}`
         }
         title={
-          disabled
-            ? "Ce navigateur ne peut pas lire d'aperçu vocal"
-            : playing
+          requiresSignIn
+            ? 'Connectez-vous pour écouter un aperçu'
+            : disabled
+              ? "Ce navigateur ne peut pas lire d'aperçu vocal"
+              : playing
               ? "Arrêter l'aperçu"
               : cached
                 ? `Réécouter ${voice.label} (aucune nouvelle session)`
@@ -72,6 +87,17 @@ export default function VoicePicker({
   saving = false,
   error = null,
   accessToken = null,
+  /**
+   * Visiteur non connecté.
+   *
+   * Le catalogue reste consultable — c'est la décision du serveur, qui renvoie
+   * le catalogue même sans jeton (`GET /api/voice-profiles`). Ce qui est bloqué,
+   * c'est l'APERÇU : il ouvre une vraie session GPT-Live, donc il est facturé.
+   * Un visiteur peut lire les voix et leurs présentations ; il ne peut pas
+   * déclencher de dépense.
+   */
+  requiresSignIn = false,
+  onRequireSignIn,
 }) {
   const [notice, setNotice] = useState(null)
   const closeRef = useRef(null)
@@ -86,6 +112,13 @@ export default function VoicePicker({
   }, [previewError])
 
   const preview = (voice) => {
+    // Aucune session, aucun son, aucune dépense : on invite à se connecter.
+    // C'est une garde d'interface ; le serveur refuse de toute façon
+    // (`/api/voice-preview` exige un jeton) — mais mieux vaut ne pas tenter.
+    if (requiresSignIn || !accessToken) {
+      onRequireSignIn?.()
+      return
+    }
     setNotice(null)
     void play(voice.id)
   }
@@ -157,6 +190,7 @@ export default function VoicePicker({
                   loading={loadingId === voice.id}
                   previewSupported={supported}
                   cached={hasRecording(voice.id)}
+                  requiresSignIn={requiresSignIn}
                 />
               ))}
             </ul>
@@ -175,7 +209,8 @@ export default function VoicePicker({
                     playing={playingId === voice.id}
                     loading={loadingId === voice.id}
                     previewSupported={supported}
-                  cached={hasRecording(voice.id)}
+                    cached={hasRecording(voice.id)}
+                    requiresSignIn={requiresSignIn}
                   />
                 ))}
               </ul>

@@ -100,11 +100,20 @@ export function useVoicePreference({ session, accessToken }) {
       const previous = selected
       setSelected(voiceId)
       writeCache(userId, voiceId)
+
+      // Visiteur non connecté : il n'y a pas de compte à mettre à jour, donc
+      // aucun appel réseau. Poster quand même produirait un `401` systématique
+      // — un appel voué à l'échec, et un message d'erreur pour un geste légitime.
+      // Le résultat le dit franchement : `persisted: false`.
+      if (!accessToken) {
+        return { ok: true, persisted: false, previous }
+      }
+
       setSaving(true)
       setError(null)
       try {
         await saveVoicePreference(accessToken, voiceId)
-        return { ok: true }
+        return { ok: true, persisted: true }
       } catch (err) {
         setError(err)
         // Le choix local reste (l'utilisateur peut réessayer), mais on prévient.

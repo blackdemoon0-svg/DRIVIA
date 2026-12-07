@@ -15,6 +15,10 @@ import { SceneProvider } from './lib/scene'
 import './index.css'
 import './styles/smart.css'
 import './styles/avatar.css'
+// Édition Spéciale Noël — couche de direction artistique.
+// Chargée EN DERNIER : elle surcharge les trois feuilles ci-dessus sans en
+// supprimer aucune règle. La retirer suffit à revenir à l'identité précédente.
+import './styles/noel.css'
 
 const container = document.getElementById('root')
 if (!container) throw new Error('Élément #root introuvable dans index.html')

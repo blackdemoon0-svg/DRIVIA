@@ -1,0 +1,1373 @@
+/* ============================================================
+   VEYVRO — ÉDITION SPÉCIALE NOËL
+   Direction artistique : Noël Luxury
+   rouge profond · vert sapin · or lumineux · noir élégant
+
+   ────────────────────────────────────────────────────────────
+   POURQUOI CE FICHIER EXISTE
+
+   L'application comptait ~950 sélecteurs répartis sur trois
+   feuilles, avec le violet écrit en dur à une centaine d'endroits
+   (rgba(168,85,247) à lui seul 95 fois). Repeindre écran par écran
+   aurait produit des oublis, et un oubli se voit : un bouton violet
+   au milieu d'une interface de Noël.
+
+   Ce fichier est donc une COUCHE, chargée en dernier :
+
+     1. des jetons de design (--x-*) : la palette complète ;
+     2. une réaffectation des variables historiques (--accent,
+        --border, --surface…) vers ces jetons — c'est ce qui
+        repeint d'un coup les ~950 sélecteurs qui les consomment ;
+     3. le traitement premium des surfaces clés (sidebar, composer,
+        bulles, cartes, en-têtes) ;
+     4. le décor de Noël et les animations ;
+     5. les replis : prefers-reduced-motion, mobile, contraste.
+
+   Aucune règle ici ne supprime une règle existante : elles la
+   surchargent. Désactiver l'édition = retirer l'import.
+   ============================================================ */
+
+/* ============================================================
+   1. JETONS — LA PALETTE DE NOËL LUXURY
+   ============================================================ */
+:root {
+  /* ── Rouges : du sang de bœuf au rouge ruban ── */
+  --x-red-900: #3a070d;
+  --x-red-800: #5c0c15;
+  --x-red-700: #7d1220;
+  --x-red-600: #9e1424;
+  --x-red-500: #be1e2d;
+  --x-red-400: #d92b3a;
+  --x-red-300: #f05a66;
+
+  /* ── Verts sapin ── */
+  --x-green-900: #04150f;
+  --x-green-800: #062017;
+  --x-green-700: #0a2e21;
+  --x-green-600: #0e3d2c;
+  --x-green-500: #14503a;
+  --x-green-400: #1d6b4d;
+
+  /* ── Or : la couleur du luxe ── */
+  --x-gold-100: #fdf6d8;
+  --x-gold-200: #f7e6a8;
+  --x-gold-300: #eed37a;
+  --x-gold-400: #e2bc52;
+  --x-gold-500: #d4af37;
+  --x-gold-600: #b8912a;
+  --x-gold-700: #8f6d1c;
+
+  /* ── Noirs élégants, très légèrement teintés ── */
+  --x-ink-950: #040705;
+  --x-ink-900: #070b08;
+  --x-ink-850: #0a100c;
+  --x-ink-800: #0d1611;
+
+  /* ── Neutres chauds (texte) ── */
+  --x-cream: #fbf7ee;
+  --x-cream-2: #d9d2c2;
+  --x-cream-3: #a49c8b;
+
+  /* ── Accents secondaires ── */
+  --x-emerald: #2fbf8f;
+  --x-amber: #f2c14e;
+
+  /* ── Dégradés réutilisables ── */
+  --x-grad-gold: linear-gradient(135deg, #f7e6a8 0%, #d4af37 38%, #8f6d1c 100%);
+  --x-grad-red: linear-gradient(135deg, #be1e2d 0%, #7d1220 55%, #3a070d 100%);
+  --x-grad-royal: linear-gradient(135deg, #9e1424 0%, #5c0c15 45%, #062017 100%);
+  --x-grad-festive: linear-gradient(135deg, #d4af37 0%, #be1e2d 50%, #14503a 100%);
+
+  /* ── Ombres & halos ── */
+  --x-shadow-deep: 0 28px 70px rgba(0, 0, 0, 0.66);
+  --x-shadow-card: 0 18px 44px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(212, 175, 55, 0.1);
+  --x-glow-gold: 0 0 26px rgba(212, 175, 55, 0.42);
+  --x-glow-red: 0 0 30px rgba(190, 30, 45, 0.42);
+  --x-rim-gold: linear-gradient(135deg, rgba(247, 230, 168, 0.9), rgba(212, 175, 55, 0.35), rgba(143, 109, 28, 0.1));
+
+  /* ── Flou & profondeur ── */
+  --x-blur: blur(24px) saturate(1.25);
+}
+
+/* ============================================================
+   2. RÉAFFECTATION DES VARIABLES HISTORIQUES
+
+   C'est ici que se joue la cohérence : les ~950 sélecteurs qui
+   consomment --accent, --border ou --surface sont repeints
+   d'un seul coup, sans qu'aucune de leurs règles soit réécrite.
+   ============================================================ */
+:root {
+  /* Fonds */
+  --bg: var(--x-ink-950);
+  --bg-2: var(--x-ink-900);
+  --surface: rgba(13, 22, 17, 0.62);
+  --surface-2: rgba(20, 32, 24, 0.58);
+  --surface-solid: #0b1310;
+
+  /* Bordures : liseré or, discret */
+  --border: rgba(212, 175, 55, 0.17);
+  --border-strong: rgba(212, 175, 55, 0.38);
+
+  /* Texte : crème chaud, jamais blanc clinique */
+  --text: var(--x-cream);
+  --text-2: var(--x-cream-2);
+  --text-3: var(--x-cream-3);
+
+  /* Accents : le rouge et l'or prennent la place du violet */
+  --accent: var(--x-red-500);
+  --accent-2: var(--x-gold-400);
+  --accent-3: var(--x-red-600);
+  --gold: var(--x-gold-500);
+
+  /* L'ambiance est dorée, en permanence */
+  --rim: #d4af37;
+  --rim-soft: rgba(212, 175, 55, 0.5);
+
+  /* Ombres et halo */
+  --shadow: var(--x-shadow-deep);
+  --glow: var(--x-glow-gold);
+
+  --radius: 18px;
+  --radius-sm: 12px;
+}
+
+/* La sélection de texte devient dorée */
+::selection {
+  background: rgba(212, 175, 55, 0.35);
+  color: #fffdf5;
+}
+
+/* Barres de défilement : filet d'or */
+::-webkit-scrollbar-thumb { background: rgba(212, 175, 55, 0.28); }
+::-webkit-scrollbar-thumb:hover { background: rgba(212, 175, 55, 0.5); }
+
+/* ============================================================
+   3. FOND GÉNÉRAL — nuit de décembre
+   ============================================================ */
+body {
+  background:
+    radial-gradient(120% 90% at 50% -10%, rgba(20, 80, 58, 0.28) 0%, transparent 58%),
+    radial-gradient(90% 70% at 100% 100%, rgba(125, 18, 32, 0.22) 0%, transparent 62%),
+    radial-gradient(70% 60% at 0% 100%, rgba(212, 175, 55, 0.07) 0%, transparent 60%),
+    var(--x-ink-950);
+  background-attachment: fixed;
+}
+
+/* ============================================================
+   4. SIDEBAR — cuir et or
+   ============================================================ */
+.sidebar {
+  background:
+    linear-gradient(180deg, rgba(10, 46, 33, 0.94) 0%, rgba(7, 11, 8, 0.97) 55%, rgba(58, 7, 13, 0.35) 100%);
+  border-right: 1px solid rgba(212, 175, 55, 0.22);
+  box-shadow: inset -1px 0 0 rgba(212, 175, 55, 0.08), 12px 0 40px rgba(0, 0, 0, 0.45);
+}
+
+/* Filet doré qui descend le long de la sidebar */
+.sidebar::after {
+  content: "";
+  position: absolute;
+  top: 0; right: -1px; bottom: 0;
+  width: 1px;
+  background: linear-gradient(180deg,
+    transparent 0%,
+    rgba(247, 230, 168, 0.55) 18%,
+    rgba(212, 175, 55, 0.3) 50%,
+    rgba(247, 230, 168, 0.5) 82%,
+    transparent 100%);
+  pointer-events: none;
+}
+
+.sidebar-brand-text {
+  background: var(--x-grad-gold);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 12px rgba(212, 175, 55, 0.35));
+}
+
+.brand-dot { color: var(--x-gold-300); }
+
+/* Bouton « nouvelle conversation » : plaque d'or */
+.new-chat-button {
+  position: relative;
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.2), rgba(190, 30, 45, 0.18));
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  color: var(--x-gold-100);
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  box-shadow: 0 4px 18px rgba(212, 175, 55, 0.14), inset 0 1px 0 rgba(247, 230, 168, 0.16);
+  overflow: hidden;
+  transition: background 0.3s ease, box-shadow 0.3s ease, transform 0.2s ease, border-color 0.3s ease;
+}
+.new-chat-button::before {
+  content: "";
+  position: absolute; inset: 0;
+  background: linear-gradient(110deg, transparent 32%, rgba(247, 230, 168, 0.28) 50%, transparent 68%);
+  transform: translateX(-130%);
+  transition: transform 0.7s ease;
+  pointer-events: none;
+}
+.new-chat-button:hover {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.3), rgba(190, 30, 45, 0.24));
+  border-color: rgba(247, 230, 168, 0.62);
+  box-shadow: 0 8px 30px rgba(212, 175, 55, 0.26), inset 0 1px 0 rgba(247, 230, 168, 0.3);
+  transform: translateY(-1px);
+}
+.new-chat-button:hover::before { transform: translateX(130%); }
+
+/* Éléments de navigation */
+.sidebar-item,
+.conversation-item {
+  border-radius: 11px;
+  transition: background 0.22s ease, color 0.22s ease, transform 0.18s ease, border-color 0.22s ease;
+  border: 1px solid transparent;
+}
+.sidebar-item:hover,
+.conversation-item:hover {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.1), rgba(20, 80, 58, 0.14));
+  border-color: rgba(212, 175, 55, 0.2);
+  transform: translateX(2px);
+}
+.sidebar-item.is-active,
+.conversation-item.is-active {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.16), rgba(190, 30, 45, 0.12));
+  border-color: rgba(212, 175, 55, 0.36);
+  color: var(--x-gold-100);
+  box-shadow: inset 3px 0 0 var(--x-gold-400);
+}
+
+.sidebar-close:hover {
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--x-gold-200);
+}
+
+/* ============================================================
+   5. TOPBAR — filet de lumière
+   ============================================================ */
+.topbar {
+  background: linear-gradient(180deg, rgba(10, 16, 12, 0.72), rgba(7, 11, 8, 0.35));
+  border-bottom: 1px solid rgba(212, 175, 55, 0.18);
+  backdrop-filter: var(--x-blur);
+  -webkit-backdrop-filter: var(--x-blur);
+  box-shadow: 0 1px 0 rgba(247, 230, 168, 0.06);
+}
+.topbar-menu:hover,
+.topbar-right button:hover { background: rgba(212, 175, 55, 0.14); }
+
+.topbar-season {
+  border: 1px solid rgba(212, 175, 55, 0.35);
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.14), rgba(190, 30, 45, 0.12));
+  color: var(--x-gold-200);
+  border-radius: 999px;
+  padding: 3px 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+/* ============================================================
+   6. ACCUEIL — la vitrine
+   ============================================================ */
+.eyebrow {
+  color: var(--x-gold-300);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-size: 11px;
+  font-weight: 650;
+}
+.eyebrow-dot {
+  background: var(--x-gold-400);
+  box-shadow: 0 0 12px rgba(212, 175, 55, 0.9), 0 0 26px rgba(212, 175, 55, 0.45);
+}
+
+.home-description { color: var(--x-cream-2); }
+
+/* Cartes d'action : coffrets */
+.action-card {
+  position: relative;
+  background:
+    linear-gradient(160deg, rgba(20, 32, 24, 0.72) 0%, rgba(11, 19, 16, 0.82) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.2);
+  box-shadow: var(--x-shadow-card);
+  transition: transform 0.3s cubic-bezier(0.22, 0.8, 0.3, 1),
+              box-shadow 0.3s ease, border-color 0.3s ease, background 0.3s ease;
+  overflow: hidden;
+}
+/* Liseré doré animé au survol */
+.action-card::before {
+  content: "";
+  position: absolute; inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: var(--x-rim-gold);
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 0.35s ease;
+  pointer-events: none;
+}
+/* Halo interne au survol */
+.action-card::after {
+  content: "";
+  position: absolute;
+  top: -40%; left: 50%;
+  width: 160%; height: 120%;
+  transform: translateX(-50%);
+  background: radial-gradient(50% 50% at 50% 50%, rgba(212, 175, 55, 0.16) 0%, transparent 70%);
+  opacity: 0;
+  transition: opacity 0.4s ease;
+  pointer-events: none;
+}
+.action-card:hover {
+  transform: translateY(-5px);
+  border-color: rgba(212, 175, 55, 0.5);
+  background: linear-gradient(160deg, rgba(26, 42, 31, 0.8) 0%, rgba(38, 12, 17, 0.5) 100%);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(212, 175, 55, 0.28), 0 0 40px rgba(212, 175, 55, 0.16);
+}
+.action-card:hover::before,
+.action-card:hover::after { opacity: 1; }
+
+.action-card-icon {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.22), rgba(190, 30, 45, 0.16));
+  color: var(--x-gold-200);
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  box-shadow: inset 0 1px 0 rgba(247, 230, 168, 0.18), 0 4px 14px rgba(0, 0, 0, 0.3);
+  transition: transform 0.3s ease, box-shadow 0.3s ease, color 0.3s ease;
+}
+.action-card:hover .action-card-icon {
+  transform: translateY(-2px) rotate(-4deg) scale(1.06);
+  box-shadow: inset 0 1px 0 rgba(247, 230, 168, 0.3), var(--x-glow-gold);
+  color: var(--x-gold-100);
+}
+.action-card-number { color: var(--x-gold-600); font-variant-numeric: tabular-nums; }
+.action-card-title { color: var(--x-cream); letter-spacing: 0.01em; }
+.action-card-description { color: var(--x-cream-3); }
+.action-card-arrow { color: var(--x-gold-400); }
+.action-card:hover .action-card-arrow { opacity: 1; transform: translateX(3px); }
+
+.home-actions-head h2 { color: var(--x-cream); }
+.home-actions-count { color: var(--x-gold-600); }
+
+/* Suggestions */
+.quick-prompt,
+.quick-prompt-button {
+  border: 1px solid rgba(212, 175, 55, 0.2);
+  background: rgba(13, 22, 17, 0.55);
+  color: var(--x-cream-2);
+  transition: all 0.24s ease;
+}
+.quick-prompt:hover,
+.quick-prompt-button:hover {
+  border-color: rgba(212, 175, 55, 0.45);
+  background: rgba(212, 175, 55, 0.1);
+  color: var(--x-gold-100);
+  transform: translateY(-2px);
+}
+
+/* ============================================================
+   7. COMPOSER — le bijou de l'interface
+   ============================================================ */
+.composer-glow {
+  background: var(--x-grad-festive);
+  opacity: 0.42;
+  filter: blur(14px);
+}
+.composer:focus-within .composer-glow {
+  opacity: 0.72;
+  filter: blur(18px);
+}
+
+.composer-inner {
+  background:
+    linear-gradient(160deg, rgba(20, 32, 24, 0.78) 0%, rgba(9, 13, 11, 0.88) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.3);
+  box-shadow:
+    0 20px 50px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(247, 230, 168, 0.14),
+    inset 0 0 40px rgba(212, 175, 55, 0.04);
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+}
+.composer:focus-within .composer-inner {
+  border-color: rgba(212, 175, 55, 0.6);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(247, 230, 168, 0.24),
+    0 0 34px rgba(212, 175, 55, 0.18);
+}
+
+/* ============================================================
+   8. MESSAGES — bulles de velours
+   ============================================================ */
+.message-avatar {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.2), rgba(20, 80, 58, 0.24));
+  border: 1px solid rgba(212, 175, 55, 0.32);
+  color: var(--x-gold-200);
+}
+/* Message de l'utilisateur : sceau de cire */
+.message.is-user .message-avatar {
+  background: var(--x-grad-red);
+  color: var(--x-gold-100);
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  box-shadow: 0 4px 16px rgba(190, 30, 45, 0.4);
+}
+
+.message-content {
+  background: linear-gradient(160deg, rgba(20, 32, 24, 0.7), rgba(11, 19, 16, 0.8));
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  color: var(--x-cream);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(247, 230, 168, 0.05);
+}
+.message.is-user .message-content {
+  background: linear-gradient(135deg, rgba(190, 30, 45, 0.26), rgba(125, 18, 32, 0.22));
+  border-color: rgba(212, 175, 55, 0.34);
+  color: var(--x-cream);
+  box-shadow: 0 10px 30px rgba(58, 7, 13, 0.45), inset 0 1px 0 rgba(247, 230, 168, 0.08);
+}
+
+.message-author { color: var(--x-cream); }
+.message-streaming-dot {
+  background: var(--x-gold-400);
+  box-shadow: 0 0 10px rgba(212, 175, 55, 0.85);
+}
+.message-caret { background: var(--x-gold-400); }
+
+.message-markdown h3,
+.message-markdown h4,
+.message-markdown h5,
+.message-markdown h2 { color: var(--x-gold-300); }
+.message-markdown code {
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--x-gold-200);
+  border: 1px solid rgba(212, 175, 55, 0.18);
+}
+.message-markdown pre {
+  background: rgba(4, 7, 5, 0.85);
+  border: 1px solid rgba(212, 175, 55, 0.2);
+}
+.message-markdown strong { color: #fffdf5; }
+.message-markdown a { color: var(--x-gold-300); text-decoration-color: rgba(212, 175, 55, 0.4); }
+
+/* ============================================================
+   9. PAGES — compte, paramètres, aide, conversations, bataille
+   ============================================================ */
+.page-head h1 { color: var(--x-cream); letter-spacing: -0.01em; }
+.page-head h1 span {
+  background: var(--x-grad-gold);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.page-subtitle { color: var(--x-cream-2); }
+
+.empty-state {
+  background: linear-gradient(160deg, rgba(20, 32, 24, 0.6), rgba(11, 19, 16, 0.72));
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  color: var(--x-cream-3);
+}
+
+/* Cartes de contenu génériques */
+.page-card,
+.settings-card,
+.profile-card,
+.help-card,
+.faq-item,
+.about-dialog,
+.auth-card,
+.quote-dialog,
+.battle-card {
+  background: linear-gradient(160deg, rgba(20, 32, 24, 0.72) 0%, rgba(11, 19, 16, 0.82) 100%);
+  border: 1px solid rgba(212, 175, 55, 0.2);
+  box-shadow: var(--x-shadow-card);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.auth-card { box-shadow: var(--x-shadow-deep), 0 0 0 1px rgba(212, 175, 55, 0.22), 0 0 60px rgba(212, 175, 55, 0.08); }
+.auth-brand { color: var(--x-cream); }
+.auth-subtitle { color: var(--x-cream-2); }
+.auth-submit {
+  background: var(--x-grad-red);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  color: var(--x-gold-100);
+  font-weight: 650;
+  box-shadow: 0 8px 26px rgba(190, 30, 45, 0.34), inset 0 1px 0 rgba(247, 230, 168, 0.2);
+  transition: all 0.25s ease;
+}
+.auth-submit:hover {
+  background: linear-gradient(135deg, #d92b3a 0%, #9e1424 55%, #5c0c15 100%);
+  box-shadow: 0 12px 34px rgba(190, 30, 45, 0.44), inset 0 1px 0 rgba(247, 230, 168, 0.3);
+  transform: translateY(-1px);
+}
+.auth-tabs { border-bottom: 1px solid rgba(212, 175, 55, 0.18); }
+.auth-notice {
+  background: rgba(212, 175, 55, 0.1);
+  border: 1px solid rgba(212, 175, 55, 0.26);
+  color: var(--x-gold-200);
+}
+
+/* Champs de formulaire */
+.field input,
+.field textarea,
+.field select,
+input[type="text"],
+input[type="email"],
+input[type="password"],
+textarea {
+  background: rgba(7, 11, 8, 0.7);
+  border: 1px solid rgba(212, 175, 55, 0.2);
+  color: var(--x-cream);
+  transition: border-color 0.22s ease, box-shadow 0.22s ease, background 0.22s ease;
+}
+.field input:focus,
+.field textarea:focus,
+.field select:focus,
+input[type="text"]:focus,
+input[type="email"]:focus,
+input[type="password"]:focus,
+textarea:focus {
+  border-color: rgba(212, 175, 55, 0.55);
+  box-shadow: 0 0 0 3px rgba(212, 175, 55, 0.12), 0 0 22px rgba(212, 175, 55, 0.1);
+  outline: none;
+}
+::placeholder { color: rgba(164, 156, 139, 0.75); }
+
+/* Boutons génériques */
+.btn,
+.button,
+.primary-button {
+  transition: transform 0.2s ease, box-shadow 0.25s ease, background 0.25s ease, border-color 0.25s ease;
+}
+.primary-button,
+.btn-primary {
+  background: var(--x-grad-red);
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  color: var(--x-gold-100);
+  box-shadow: 0 8px 24px rgba(190, 30, 45, 0.3), inset 0 1px 0 rgba(247, 230, 168, 0.18);
+}
+.primary-button:hover,
+.btn-primary:hover { transform: translateY(-1px); box-shadow: 0 12px 32px rgba(190, 30, 45, 0.42), inset 0 1px 0 rgba(247, 230, 168, 0.28); }
+
+/* Bascule / interrupteurs des paramètres */
+.setting-toggle.is-on,
+.switch.is-on,
+.toggle.is-on {
+  background: var(--x-grad-gold);
+  box-shadow: var(--x-glow-gold);
+}
+
+/* ============================================================
+   10. VOIX & MODE VOCAL
+   ============================================================ */
+.voice-picker,
+.voice-option {
+  border: 1px solid rgba(212, 175, 55, 0.18);
+  background: rgba(13, 22, 17, 0.58);
+  transition: all 0.24s ease;
+}
+.voice-option:hover {
+  border-color: rgba(212, 175, 55, 0.45);
+  background: rgba(212, 175, 55, 0.1);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.4), 0 0 20px rgba(212, 175, 55, 0.12);
+}
+.voice-option.is-selected,
+.voice-option[aria-selected="true"] {
+  border-color: rgba(212, 175, 55, 0.62);
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.16), rgba(190, 30, 45, 0.12));
+  box-shadow: inset 0 0 0 1px rgba(247, 230, 168, 0.24), 0 0 26px rgba(212, 175, 55, 0.16);
+}
+
+.voice-live-hint,
+.voice-live-quota {
+  color: var(--x-gold-300);
+  background: rgba(212, 175, 55, 0.1);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+.voice-live-error {
+  color: var(--x-red-300);
+  background: rgba(190, 30, 45, 0.14);
+  border: 1px solid rgba(190, 30, 45, 0.3);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+/* Bouton micro : il respire l'or quand la session est active */
+.voice-live-active .composer-icon-button.is-active {
+  background: var(--x-grad-gold);
+  color: #1a1204;
+  box-shadow: var(--x-glow-gold);
+}
+
+/* ============================================================
+   11. RÉPONSES INTELLIGENTES (smart.css)
+   ============================================================ */
+.sr-kind {
+  color: var(--x-gold-200);
+  background: rgba(212, 175, 55, 0.12);
+  border: 1px solid rgba(212, 175, 55, 0.26);
+}
+.sr-heading.is-level-1,
+.sr-heading.is-level-2 { color: var(--x-gold-300); }
+.sr-block { animation: sr-rise 0.34s cubic-bezier(0.22, 0.8, 0.3, 1) both; }
+
+/* ============================================================
+   12. SCÈNE — Noël immédiat
+
+   L'interface est de Noël dès l'ouverture, donc la scène l'est
+   aussi : la progression --p est forcée à 1 pour cette édition.
+   Le décor Halloween (chauves-souris, brume violette) s'efface,
+   celui de Noël (neige, or, traîneau) est pleinement visible.
+   ============================================================ */
+.scene { --p: 1 !important; }
+.scene-bats { opacity: 0 !important; }
+.scene-bg-halloween { opacity: 0 !important; }
+.scene-bg-noel { opacity: 1 !important; }
+.scene-vignette {
+  background:
+    radial-gradient(100% 80% at 50% 0%, transparent 30%, rgba(4, 7, 5, 0.55) 100%),
+    radial-gradient(70% 60% at 50% 100%, transparent 40%, rgba(58, 7, 13, 0.35) 100%);
+}
+
+/* ============================================================
+   13. DÉCOR DE NOËL — neige, or, guirlande
+
+   Tous les calques sont décoratifs : aria-hidden, et
+   pointer-events:none — ils ne volent aucun clic.
+   ============================================================ */
+
+/* ── Neige : deux nappes à vitesses différentes ── */
+.x-snow {
+  position: fixed;
+  inset: 0;
+  /* z-index 0 explicitement : le décor doit rester DERRIÈRE le contenu.
+     L'interface (.app-main) est en z-index 1, la sidebar en 40. Se fier au
+     seul ordre du DOM marcherait aujourd'hui, mais se casserait silencieusement
+     dès qu'un composant changerait de place — et la neige passerait devant le
+     texte. Un z-index négatif serait pire : il placerait le décor derrière le
+     fond opaque de la scène, donc invisible. */
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+}
+.x-snow::before,
+.x-snow::after {
+  content: "";
+  position: absolute;
+  top: -10%;
+  left: -10%;
+  width: 120%;
+  height: 200%;
+  background-repeat: repeat;
+  will-change: transform;
+}
+
+/* Nappe lente, gros flocons, proches */
+.x-snow::before {
+  background-image:
+    radial-gradient(2.4px 2.4px at 20px 30px, rgba(255, 255, 255, 0.92) 50%, transparent 51%),
+    radial-gradient(1.8px 1.8px at 130px 80px, rgba(255, 255, 255, 0.7) 50%, transparent 51%),
+    radial-gradient(2.8px 2.8px at 220px 20px, rgba(255, 255, 255, 0.8) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 300px 140px, rgba(255, 255, 255, 0.6) 50%, transparent 51%),
+    radial-gradient(2.2px 2.2px at 400px 90px, rgba(255, 255, 255, 0.85) 50%, transparent 51%);
+  background-size: 480px 260px;
+  animation: x-snowfall-slow 42s linear infinite;
+  opacity: 0.75;
+}
+/* Nappe rapide, petits flocons, lointains */
+.x-snow::after {
+  background-image:
+    radial-gradient(1.4px 1.4px at 60px 50px, rgba(255, 255, 255, 0.6) 50%, transparent 51%),
+    radial-gradient(1.1px 1.1px at 180px 120px, rgba(255, 255, 255, 0.45) 50%, transparent 51%),
+    radial-gradient(1.6px 1.6px at 260px 60px, rgba(255, 255, 255, 0.55) 50%, transparent 51%),
+    radial-gradient(1px 1px at 340px 180px, rgba(255, 255, 255, 0.4) 50%, transparent 51%);
+  background-size: 320px 200px;
+  animation: x-snowfall-fast 26s linear infinite;
+  opacity: 0.6;
+}
+
+@keyframes x-snowfall-slow {
+  from { transform: translate3d(0, -30%, 0); }
+  to { transform: translate3d(-90px, 10%, 0); }
+}
+@keyframes x-snowfall-fast {
+  from { transform: translate3d(0, -20%, 0); }
+  to { transform: translate3d(60px, 12%, 0); }
+}
+
+/* ── Particules dorées : poussière lumineuse en suspension ── */
+.x-sparkle {
+  position: fixed;
+  inset: 0;
+  /* Même raisonnement que la neige : derrière le contenu. */
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  contain: strict;
+  background-repeat: repeat;
+  background-image:
+    radial-gradient(1.6px 1.6px at 40px 60px, rgba(247, 230, 168, 0.9) 50%, transparent 51%),
+    radial-gradient(1.2px 1.2px at 150px 30px, rgba(212, 175, 55, 0.8) 50%, transparent 51%),
+    radial-gradient(2px 2px at 240px 110px, rgba(247, 230, 168, 0.7) 50%, transparent 51%),
+    radial-gradient(1.3px 1.3px at 90px 170px, rgba(212, 175, 55, 0.65) 50%, transparent 51%),
+    radial-gradient(1.7px 1.7px at 320px 80px, rgba(247, 230, 168, 0.75) 50%, transparent 51%),
+    radial-gradient(1px 1px at 200px 200px, rgba(212, 175, 55, 0.55) 50%, transparent 51%);
+  background-size: 420px 300px;
+  animation: x-sparkle-twinkle 7s ease-in-out infinite, x-sparkle-drift 30s linear infinite;
+  opacity: 0.5;
+}
+/* L'éclat passe par l'OPACITÉ, pas par un filtre.
+   `filter: brightness()` sur un calque plein écran force le navigateur à
+   recomposer et reflouter toute la surface à chaque image. L'opacité, elle,
+   est confiée au compositeur : coût quasi nul, rendu identique à l'œil. */
+@keyframes x-sparkle-twinkle {
+  0%, 100% { opacity: 0.38; }
+  50% { opacity: 0.68; }
+}
+@keyframes x-sparkle-drift {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-70px, -40px, 0); }
+}
+
+/* ── Halo d'ambiance en haut de l'écran ── */
+.x-aurora {
+  position: fixed;
+  top: -30vh; left: 50%;
+  width: 140vw; height: 80vh;
+  transform: translateX(-50%);
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(45% 50% at 30% 40%, rgba(20, 80, 58, 0.3) 0%, transparent 70%),
+    radial-gradient(45% 50% at 70% 30%, rgba(190, 30, 45, 0.22) 0%, transparent 70%),
+    radial-gradient(35% 40% at 50% 70%, rgba(212, 175, 55, 0.16) 0%, transparent 70%);
+  filter: blur(40px);
+  /* Le flou est STATIQUE (peint une fois) : seule l'opacité et l'échelle
+     bougent, deux propriétés que le compositeur anime sans repeindre. */
+  animation: x-aurora-breathe 18s ease-in-out infinite;
+  opacity: 0.85;
+  will-change: opacity, transform;
+}
+@keyframes x-aurora-breathe {
+  0%, 100% { opacity: 0.72; transform: translateX(-50%) scale(1); }
+  50% { opacity: 0.95; transform: translateX(-50%) scale(1.05); }
+}
+
+/* ── Guirlande lumineuse sous la topbar ── */
+.x-garland {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  height: 3px;
+  z-index: 60;
+  pointer-events: none;
+  background: linear-gradient(90deg,
+    rgba(212, 175, 55, 0) 0%,
+    rgba(247, 230, 168, 0.85) 12%,
+    rgba(212, 175, 55, 0.4) 25%,
+    rgba(247, 230, 168, 0.9) 38%,
+    rgba(190, 30, 45, 0.55) 50%,
+    rgba(247, 230, 168, 0.9) 62%,
+    rgba(212, 175, 55, 0.4) 75%,
+    rgba(247, 230, 168, 0.85) 88%,
+    rgba(212, 175, 55, 0) 100%);
+  /* Le dégradé est répété une fois de plus que la largeur visible, puis on
+     TRANSLATE le calque lui-même par la largeur d'un motif. `transform` est
+     confié au compositeur, là où `background-position` repeindrait le bandeau
+     à chaque image — sur un élément fixe en haut de l'écran, c'est-à-dire
+     au-dessus de tout le contenu. */
+  background-repeat: repeat-x;
+  animation: x-garland-flow 9s linear infinite;
+  box-shadow: 0 0 18px rgba(212, 175, 55, 0.5), 0 0 40px rgba(212, 175, 55, 0.22);
+  will-change: transform;
+  overflow: hidden;
+}
+@keyframes x-garland-flow {
+  from { transform: translate3d(0, 0, 0); }
+  to { transform: translate3d(-50%, 0, 0); }
+}
+
+/* ── Ornement : étoile dorée dans l'en-tête d'accueil ── */
+.x-star {
+  display: inline-block;
+  color: var(--x-gold-300);
+  filter: drop-shadow(0 0 10px rgba(212, 175, 55, 0.6));
+  animation: x-star-pulse 4.5s ease-in-out infinite;
+  vertical-align: middle;
+}
+@keyframes x-star-pulse {
+  0%, 100% { opacity: 0.72; transform: scale(1) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.12) rotate(8deg); }
+}
+
+/* ── Logo : halo doré qui respire, sans jamais le remplacer ── */
+/* Le halo du logo est PEINT UNE FOIS ; c'est l'opacité d'un halo superposé qui
+   respire. Animer `drop-shadow` obligerait à recalculer le flou du SVG à chaque
+   image — l'un des rares effets qui fait réellement chuter les images par
+   seconde sur mobile. */
+.logo,
+.home-hero .logo-svg,
+.home-hero svg {
+  filter: drop-shadow(0 0 20px rgba(212, 175, 55, 0.28));
+}
+.home-hero .logo-svg,
+.home-hero > svg {
+  animation: x-logo-glow 6s ease-in-out infinite;
+  will-change: opacity;
+}
+@keyframes x-logo-glow {
+  0%, 100% { opacity: 0.94; }
+  50% { opacity: 1; }
+}
+
+/* ── Squelettes de chargement : même éclat, sans repaint ──
+   `smart.css` animait `background-position` sur deux squelettes. Ces surfaces
+   sont petites et brèves, donc le coût restait faible — mais c'est le seul
+   endroit de l'application qui repeignait à chaque image, et la règle est
+   simple : ne pas le faire quand on peut l'éviter.
+   Le dégradé devient un calque translaté en `transform`, rendu exactement
+   identique, composé par le GPU. */
+.sr-visual-skeleton,
+.sr-image-skeleton {
+  position: relative;
+  overflow: hidden;
+}
+.sr-visual-skeleton::after,
+.sr-image-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg,
+    transparent 20%,
+    rgba(212, 175, 55, 0.13) 42%,
+    rgba(247, 230, 168, 0.07) 50%,
+    transparent 72%);
+  animation: x-shimmer-slide 1.4s ease-in-out infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+@keyframes x-shimmer-slide {
+  from { transform: translate3d(-100%, 0, 0); }
+  to { transform: translate3d(100%, 0, 0); }
+}
+
+/* ── Apparition des messages ── */
+.message { animation: x-msg-in 0.34s cubic-bezier(0.22, 0.8, 0.3, 1) both; }
+@keyframes x-msg-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ── Apparition des cartes d'accueil, en cascade ── */
+.home-actions-grid > * { animation: x-card-in 0.5s cubic-bezier(0.22, 0.8, 0.3, 1) both; }
+.home-actions-grid > *:nth-child(1) { animation-delay: 0.05s; }
+.home-actions-grid > *:nth-child(2) { animation-delay: 0.12s; }
+.home-actions-grid > *:nth-child(3) { animation-delay: 0.19s; }
+.home-actions-grid > *:nth-child(4) { animation-delay: 0.26s; }
+@keyframes x-card-in {
+  from { opacity: 0; transform: translateY(16px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+/* ============================================================
+   14. ACCESSIBILITÉ — préférence de mouvement réduit
+
+   Rien ne bouge, mais le décor reste : la neige et les
+   particules deviennent des textures fixes. L'identité
+   visuelle survit à la préférence, seul le mouvement s'arrête.
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  .x-snow::before,
+  .x-snow::after,
+  .x-sparkle,
+  .x-aurora,
+  .x-garland,
+  .x-star,
+  .logo,
+  .logo-svg,
+  .home-hero svg,
+  .message,
+  .sr-block,
+  .home-actions-grid > * {
+    animation: none !important;
+  }
+  .x-snow::before,
+  .x-snow::after { opacity: 0.5; }
+  .x-sparkle { opacity: 0.4; }
+  .x-aurora { opacity: 0.8; }
+
+  /* Les transitions restent utiles (changement d'état), mais courtes. */
+  .action-card,
+  .action-card::before,
+  .action-card::after,
+  .action-card-icon,
+  .new-chat-button,
+  .new-chat-button::before,
+  .sidebar-item,
+  .conversation-item,
+  .voice-option,
+  .message-content {
+    transition-duration: 0.01ms !important;
+  }
+  .action-card:hover { transform: none; }
+  .action-card:hover .action-card-icon { transform: none; }
+  .sidebar-item:hover,
+  .conversation-item:hover { transform: none; }
+  .voice-option:hover { transform: none; }
+  .new-chat-button:hover { transform: none; }
+}
+
+/* ============================================================
+   15. ADAPTATION MOBILE — allégée, jamais appauvrie
+
+   Sur petit écran on réduit la charge : moins de flocons,
+   halos plus doux, animations ralenties. La direction
+   artistique reste identique.
+   ============================================================ */
+@media (max-width: 768px) {
+  .x-aurora { filter: blur(30px); opacity: 0.7; }
+  .x-snow::before { animation-duration: 55s; opacity: 0.6; }
+  .x-snow::after { animation-duration: 34s; opacity: 0.45; }
+  .x-sparkle { opacity: 0.4; background-size: 320px 240px; }
+  .x-garland { height: 2px; }
+
+  .action-card:hover { transform: none; }
+  .action-card:hover .action-card-icon { transform: none; }
+
+  .sidebar { box-shadow: 0 0 60px rgba(0, 0, 0, 0.7); }
+}
+
+/* Sur les appareils tactiles, le survol n'existe pas : on rend
+   l'affordance par un état pressé, pour ne pas perdre le retour
+   visuel que la souris obtient au survol. */
+@media (hover: none) {
+  .action-card:active {
+    transform: scale(0.985);
+    border-color: rgba(212, 175, 55, 0.55);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55), 0 0 26px rgba(212, 175, 55, 0.2);
+  }
+  .new-chat-button:active { transform: scale(0.985); }
+  .voice-option:active { transform: scale(0.985); }
+}
+
+/* ============================================================
+   16. CONTRASTE RENFORCÉ
+
+   L'or sur fond sombre est superbe mais peut devenir mince en
+   basse vision. On épaissit les filets et on éclaircit le texte.
+   ============================================================ */
+@media (prefers-contrast: more) {
+  :root {
+    --border: rgba(212, 175, 55, 0.42);
+    --border-strong: rgba(247, 230, 168, 0.7);
+    --text-2: #e8e2d6;
+    --text-3: #c4bcaa;
+  }
+  .x-snow, .x-sparkle { opacity: 0.35; }
+  .message-content { border-width: 1px; border-color: rgba(212, 175, 55, 0.5); }
+  .action-card { border-color: rgba(212, 175, 55, 0.5); }
+}
+
+/* ============================================================
+   17. MODE VOCAL IMMERSIF — scène 3D
+
+   Le panneau s'ajoute À CÔTÉ des contrôles existants. Il ne les
+   cache, ne les désactive et ne les remplace jamais : le bouton
+   Voice Live, le sélecteur de voix, l'aperçu audio et « Terminer »
+   restent tous présents et fonctionnels.
+   ============================================================ */
+.vl-stage {
+  position: fixed;
+  top: calc(50% + var(--topbar-h) / 2);
+  left: calc(50% + var(--sidebar-w) / 2);
+  transform: translate(-50%, -50%);
+  z-index: 70;
+  width: min(560px, calc(100vw - 36px));
+  padding: 18px 18px 14px;
+  border-radius: 26px;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(20, 80, 58, 0.5) 0%, transparent 62%),
+    radial-gradient(100% 80% at 50% 100%, rgba(125, 18, 32, 0.42) 0%, transparent 65%),
+    linear-gradient(165deg, rgba(13, 22, 17, 0.96), rgba(6, 10, 7, 0.98));
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  box-shadow:
+    0 40px 100px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(247, 230, 168, 0.1),
+    0 0 70px rgba(212, 175, 55, 0.12);
+  backdrop-filter: blur(26px) saturate(1.2);
+  -webkit-backdrop-filter: blur(26px) saturate(1.2);
+  outline: none;
+  animation: vl-stage-in 0.42s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+
+@keyframes vl-stage-in {
+  from { opacity: 0; transform: translate(-50%, -46%) scale(0.94); }
+  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+}
+
+/* Filet d'or qui souligne le bord supérieur du panneau */
+.vl-stage::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 14%; right: 14%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(247, 230, 168, 0.9), transparent);
+  border-radius: 999px;
+}
+
+.vl-stage-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-bottom: 6px;
+}
+.vl-stage-brand {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12px; font-weight: 750; letter-spacing: 0.14em;
+  text-transform: uppercase;
+  background: var(--x-grad-gold);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.vl-stage-brand-sep { opacity: 0.5; }
+.vl-stage-voice {
+  font-weight: 500; letter-spacing: 0.04em; text-transform: none;
+  color: var(--x-cream-3); -webkit-text-fill-color: var(--x-cream-3);
+}
+.vl-stage-close {
+  background: rgba(212, 175, 55, 0.08);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  color: var(--x-cream-2);
+  border-radius: 999px; padding: 4px 12px;
+  font-size: 11.5px; letter-spacing: 0.04em;
+  transition: all 0.22s ease;
+}
+.vl-stage-close:hover {
+  background: rgba(212, 175, 55, 0.18);
+  border-color: rgba(247, 230, 168, 0.5);
+  color: var(--x-gold-100);
+}
+
+/* ── La scène ── */
+.vl-viz {
+  position: relative;
+  width: 100%;
+  height: 280px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 20px;
+}
+.vl-viz-canvas {
+  width: 100%; height: 100%;
+  display: block;
+  /* Un halo derrière la forme : la profondeur se lit mieux qu'un point isolé
+     sur du noir. */
+  filter: drop-shadow(0 0 30px rgba(212, 175, 55, 0.2));
+}
+.vl-viz--assistant .vl-viz-canvas {
+  filter: drop-shadow(0 0 34px rgba(190, 30, 45, 0.32));
+}
+.vl-viz--user .vl-viz-canvas {
+  filter: drop-shadow(0 0 30px rgba(212, 175, 55, 0.3));
+}
+
+/* Repli sans WebGL : une sphère CSS qui pulse sur la variable --lvl, mise à
+   jour par le même analyseur. La forme change, pas la vérité de la mesure. */
+.vl-viz-fallback {
+  position: absolute; inset: 0;
+  display: grid; place-items: center;
+}
+.vl-viz-orb {
+  width: 140px; height: 140px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 30%, #fdf6d8, #d4af37 42%, #8f6d1c 72%, #3a070d 100%);
+  box-shadow: 0 0 60px rgba(212, 175, 55, 0.5), inset 0 0 40px rgba(0, 0, 0, 0.4);
+  animation: vl-orb-breathe 3.6s ease-in-out infinite;
+}
+.vl-viz--assistant .vl-viz-orb {
+  background: radial-gradient(circle at 34% 30%, #ffd0c6, #be1e2d 45%, #7d1220 74%, #3a070d 100%);
+  box-shadow: 0 0 60px rgba(190, 30, 45, 0.55), inset 0 0 40px rgba(0, 0, 0, 0.4);
+}
+@keyframes vl-orb-breathe {
+  0%, 100% { transform: scale(0.94); opacity: 0.9; }
+  50%      { transform: scale(1.06); opacity: 1; }
+}
+
+.vl-viz-label {
+  position: absolute;
+  bottom: 8px; left: 0; right: 0;
+  margin: 0;
+  text-align: center;
+  font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--x-cream-3);
+  transition: color 0.3s ease;
+}
+.vl-viz--user .vl-viz-label { color: var(--x-gold-300); }
+.vl-viz--assistant .vl-viz-label { color: #f0908f; }
+
+/* ── Témoins de mesure ──
+   Ils ne s'allument que si un analyseur produit réellement des valeurs : c'est
+   la preuve visuelle que l'animation suit un flux audio et non une sinusoïde. */
+.vl-stage-meters {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin: 2px 0 10px;
+  font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--x-cream-3);
+}
+.vl-meter-dot {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: rgba(164, 156, 139, 0.35);
+  transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+.vl-meter-dot.is-on {
+  background: var(--x-gold-400);
+  box-shadow: 0 0 10px rgba(212, 175, 55, 0.9);
+}
+.vl-meter-label { margin-right: 8px; }
+
+/* ── Contrôles du panneau ── */
+.vl-stage-controls {
+  display: flex; align-items: center; justify-content: center; gap: 10px;
+  margin-top: 4px;
+}
+.vl-stage-btn {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.3);
+  background: rgba(13, 22, 17, 0.8);
+  color: var(--x-cream-2);
+  font-size: 13px; font-weight: 600;
+  transition: all 0.22s ease;
+}
+.vl-stage-btn:hover {
+  border-color: rgba(247, 230, 168, 0.55);
+  background: rgba(212, 175, 55, 0.12);
+  color: var(--x-gold-100);
+  transform: translateY(-1px);
+}
+.vl-stage-btn.is-on {
+  background: linear-gradient(135deg, rgba(212, 175, 55, 0.2), rgba(20, 80, 58, 0.22));
+  border-color: rgba(247, 230, 168, 0.5);
+  color: var(--x-gold-100);
+}
+.vl-stage-btn.is-stop {
+  background: linear-gradient(135deg, rgba(190, 30, 45, 0.3), rgba(125, 18, 32, 0.24));
+  border-color: rgba(212, 175, 55, 0.4);
+  color: var(--x-gold-100);
+}
+.vl-stage-btn.is-stop:hover {
+  background: linear-gradient(135deg, rgba(217, 43, 58, 0.42), rgba(158, 20, 36, 0.34));
+  border-color: rgba(247, 230, 168, 0.6);
+}
+
+.vl-stage-foot {
+  margin: 10px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--x-cream-3);
+}
+
+/* ── Mobile : le panneau occupe la largeur, la scène reste haute ── */
+@media (max-width: 768px) {
+  .vl-stage {
+    left: 50%;
+    width: calc(100vw - 24px);
+    padding: 14px 14px 12px;
+    border-radius: 22px;
+  }
+  .vl-viz { height: 220px; }
+  .vl-stage-btn { padding: 9px 14px; font-size: 12.5px; }
+}
+
+/* ── Mouvement réduit : la scène reste, l'animation cesse ──
+   Le WebGL est déjà figé (le temps n'avance plus) ; on coupe ici ce qui reste. */
+@media (prefers-reduced-motion: reduce) {
+  .vl-stage,
+  .vl-viz-orb {
+    animation: none !important;
+  }
+  .vl-stage-btn:hover,
+  .vl-stage-close:hover { transform: none; }
+}
+
+/* ============================================================
+   18. COMMANDES VOCALES AVANT CONNEXION
+
+   Les boutons restent VISIBLES et lisibles : ils font partie de ce
+   qu'un visiteur vient voir. Ils ne sont pas grisés au point de
+   sembler morts — un liseré doré dit « il manque un compte », pas
+   « cassé ». Le clic ouvre une invitation, jamais un échec muet.
+   ============================================================ */
+.composer-icon-button.is-locked,
+.voice-live-picker.is-locked {
+  position: relative;
+  border-color: rgba(212, 175, 55, 0.34);
+  color: var(--x-cream-2);
+  background: rgba(212, 175, 55, 0.07);
+}
+.composer-icon-button.is-locked:hover,
+.voice-live-picker.is-locked:hover {
+  border-color: rgba(247, 230, 168, 0.62);
+  background: rgba(212, 175, 55, 0.16);
+  color: var(--x-gold-100);
+}
+/* Un point d'or discret : présent, mais pas un cadenas géant qui
+   donnerait l'impression d'une fonctionnalité retirée. */
+.composer-icon-button.is-locked::after,
+.voice-live-picker.is-locked::after {
+  content: "";
+  position: absolute;
+  top: 3px; right: 3px;
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: var(--x-gold-400);
+  box-shadow: 0 0 6px rgba(212, 175, 55, 0.9);
+}
+
+/* ── L'invitation ── */
+.voice-gate {
+  position: fixed;
+  top: calc(50% + var(--topbar-h) / 2);
+  left: calc(50% + var(--sidebar-w) / 2);
+  transform: translate(-50%, -50%);
+  z-index: 85;
+  width: min(440px, calc(100vw - 32px));
+  padding: 26px 26px 20px;
+  border-radius: 24px;
+  text-align: center;
+  background:
+    radial-gradient(110% 80% at 50% 0%, rgba(20, 80, 58, 0.45) 0%, transparent 60%),
+    radial-gradient(100% 70% at 50% 100%, rgba(125, 18, 32, 0.36) 0%, transparent 62%),
+    linear-gradient(168deg, rgba(13, 22, 17, 0.97), rgba(6, 10, 7, 0.99));
+  border: 1px solid rgba(212, 175, 55, 0.38);
+  box-shadow:
+    0 36px 90px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(247, 230, 168, 0.08),
+    0 0 60px rgba(212, 175, 55, 0.14);
+  backdrop-filter: blur(26px) saturate(1.2);
+  -webkit-backdrop-filter: blur(26px) saturate(1.2);
+  animation: vl-stage-in 0.36s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+.voice-gate::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 16%; right: 16%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(247, 230, 168, 0.9), transparent);
+}
+.voice-gate-close {
+  position: absolute;
+  top: 12px; right: 12px;
+  display: grid; place-items: center;
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  background: rgba(212, 175, 55, 0.06);
+  color: var(--x-cream-2);
+  transition: all 0.2s ease;
+}
+.voice-gate-close:hover {
+  background: rgba(212, 175, 55, 0.18);
+  color: var(--x-gold-100);
+}
+.voice-gate-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 46px; height: 46px;
+  margin-bottom: 12px;
+  border-radius: 50%;
+  color: var(--x-gold-200);
+  background: radial-gradient(circle at 34% 30%, rgba(247, 230, 168, 0.26), rgba(212, 175, 55, 0.08));
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  box-shadow: 0 0 26px rgba(212, 175, 55, 0.26);
+}
+.voice-gate h2 {
+  margin: 0 0 10px;
+  font-size: 19px;
+  line-height: 1.32;
+  font-weight: 700;
+  background: var(--x-grad-gold);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.voice-gate-body {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--x-cream-2);
+}
+.voice-gate-list {
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+  display: grid;
+  gap: 7px;
+}
+.voice-gate-list li {
+  position: relative;
+  padding-left: 20px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--x-cream-3);
+}
+.voice-gate-list li::before {
+  content: "";
+  position: absolute;
+  left: 4px; top: 7px;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--x-gold-400);
+  box-shadow: 0 0 8px rgba(212, 175, 55, 0.8);
+}
+.voice-gate-actions {
+  display: flex;
+  gap: 10px;
+}
+.voice-gate-primary,
+.voice-gate-secondary {
+  flex: 1;
+  padding: 11px 14px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 650;
+  transition: all 0.22s ease;
+}
+.voice-gate-primary {
+  border: 1px solid rgba(247, 230, 168, 0.6);
+  background: var(--x-grad-gold);
+  color: #14100a;
+}
+.voice-gate-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 26px rgba(212, 175, 55, 0.36);
+}
+.voice-gate-secondary {
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  background: rgba(13, 22, 17, 0.7);
+  color: var(--x-cream-2);
+}
+.voice-gate-secondary:hover {
+  border-color: rgba(247, 230, 168, 0.55);
+  background: rgba(212, 175, 55, 0.12);
+  color: var(--x-gold-100);
+}
+.voice-gate-foot {
+  margin: 14px 0 0;
+  font-size: 11.5px;
+  color: var(--x-cream-3);
+}
+
+@media (max-width: 768px) {
+  .voice-gate {
+    left: 50%;
+    padding: 22px 18px 16px;
+  }
+  .voice-gate h2 { font-size: 17px; }
+  .voice-gate-actions { flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-gate { animation: none !important; }
+  .voice-gate-primary:hover { transform: none; }
+}

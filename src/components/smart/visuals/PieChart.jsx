@@ -3,7 +3,17 @@ import { memo, useState, useMemo } from 'react'
 // Diagramme circulaire (camembert / donut) accessible et interactif.
 // Les parts sont calculées en pourcentage réel à partir des valeurs fournies.
 
-const COLORS = ['#a855f7', '#e879f9', '#7c3aed', '#c084fc', '#8b5cf6', '#f0abfc', '#6d28d9', '#d8b4fe']
+// Palette Noël Luxury : or, rouge, cuivre, crème.
+//
+// Les teintes violettes d'origine dataient du thème précédent. Contrairement au
+// reste de l'interface, cette palette n'est PAS passée par une variable CSS :
+// elle est écrite en dur dans le JS, donc elle avait échappé au recoloriage.
+// Des parts de camembert violettes restaient donc visibles au milieu d'une
+// interface or et rouge.
+//
+// Les valeurs restent contrastées entre elles : deux parts voisines doivent se
+// distinguer, ce qui est la seule exigence d'un diagramme.
+const COLORS = ['#d4af37', '#be1e2d', '#9c6b1f', '#f0d98c', '#dc4b3e', '#8f6d1c', '#e8b4a0', '#f7e6a8']
 const SIZE = 220
 const R = 92
 const CENTER = SIZE / 2

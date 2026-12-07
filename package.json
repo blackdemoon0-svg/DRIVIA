@@ -45,7 +45,11 @@
     "test:plan-change": "tsx scripts/paddle-plan-change.test.mjs",
     "test:activation": "tsx scripts/paddle-activation.test.mjs",
     "test:preview-playback": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-playback.test.mjs",
-    "test:preview-signal": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-signal.test.mjs"
+    "test:preview-signal": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-signal.test.mjs",
+    "test:voice-visualizer": "tsx scripts/diag/voice-visualizer.test.mjs",
+    "test:voice-stage": "tsx scripts/diag/voice-stage.test.mjs",
+    "test:speaker": "tsx scripts/diag/speaker-detection.test.mjs",
+    "test:voice-gate": "tsx scripts/diag/voice-gate.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

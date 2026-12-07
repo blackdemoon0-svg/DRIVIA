@@ -675,6 +675,58 @@ const days = (n) => new Date(Date.now() + n * 86_400_000).toISOString();
     pass("aperçu/route : une erreur OpenAI après réservation ne rembourse pas (plafond non contournable)");
   }
 
+  // ── Un VISITEUR NON CONNECTÉ ne peut pas déclencher d'aperçu ───────────────
+  //
+  // L'interface affiche désormais les commandes vocales avant la connexion : il
+  // devenait donc nécessaire de prouver que la route refuse un appel anonyme.
+  // Un aperçu ouvre une VRAIE session GPT-Live, facturée : c'est le point où une
+  // erreur d'interface coûterait de l'argent.
+  {
+    let providerCalls = 0;
+    let claimCalls = 0;
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const href = String(url);
+      if (href.startsWith("https://api.openai.test")) {
+        providerCalls += 1;
+        return new Response("should not happen", { status: 500 });
+      }
+      if (href.includes("/rest/v1/rpc/preview_claim")) {
+        claimCalls += 1;
+        return new Response(JSON.stringify([{ ok: true, used: 1, limit: 40, remaining: 39, reset_at: "" }]), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const out = await callPreview({ token: null });
+      assert.ok(out.status >= 400, `aperçu anonyme refusé (reçu ${out.status})`);
+      assert.equal(providerCalls, 0, "aucun appel au fournisseur pour un visiteur");
+      assert.equal(claimCalls, 0, "aucun crédit d'aperçu consommé pour un visiteur");
+      pass("/api/voice-preview : visiteur non connecté refusé, zéro appel fournisseur, zéro crédit");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // ── Un visiteur ne peut pas écrire de préférence de voix ──────────────────
+  //
+  // Le catalogue est public (GET sans jeton), mais l'ÉCRITURE ne l'est pas :
+  // c'est la distinction sur laquelle repose l'ouverture du sélecteur avant
+  // connexion.
+  {
+    const out = await (async () => {
+      const { res, out } = makeResponse();
+      await voiceProfilesHandler(
+        { method: "PUT", headers: {}, body: { voice: "vesper" } },
+        res,
+      );
+      return out;
+    })();
+    assert.equal(out.status, 401, `PUT anonyme refusé (reçu ${out.status})`);
+    assert.equal(out.body?.code, "auth_required", "le refus est explicite");
+    pass("/api/voice-profiles : écriture anonyme refusée (401 auth_required)");
+  }
+
   restoreEnv();
 }
 

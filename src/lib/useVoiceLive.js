@@ -157,6 +157,17 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
   const traceIdRef = useRef(null)
   const [quota, setQuota] = useState(null)
   const [transcript, setTranscript] = useState([])
+  /**
+   * Le flux audio REÇU du fournisseur, exposé à l'interface.
+   *
+   * Un état, et non une simple ref, parce que l'interface doit se remettre à
+   * jour au moment où la piste arrive — un `ontrack` peut survenir après le
+   * premier rendu. Ce flux n'est pas copié ni transformé : c'est exactement
+   * `event.streams[0]`, la même piste que celle jouée dans `<audio>`.
+   *
+   * `null` hors session : l'interface ne doit jamais analyser un flux mort.
+   */
+  const [remoteStream, setRemoteStream] = useState(null)
 
   const pcRef = useRef(null)
   const streamRef = useRef(null)
@@ -304,6 +315,9 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
     if (audioRef.current) {
       audioRef.current.srcObject = null
     }
+    // Le flux est mort avec la session : le garder exposerait l'interface à une
+    // piste arrêtée, donc à un silence qu'elle interpréterait comme du calme.
+    setRemoteStream(null)
 
     // Toujours régler côté serveur : c'est ce qui arrête la facturation.
     //
@@ -414,6 +428,9 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
               /* lecture refusée tant que l'utilisateur n'a pas interagi */
             })
           }
+          // Le MÊME flux est publié pour la visualisation. Aucune seconde piste,
+          // aucune copie : l'animation lit exactement ce qui est joué.
+          setRemoteStream(event.streams[0] ?? null)
         }
 
         // Le data channel est créé AVANT l'offre : il doit être dans la négociation.
@@ -628,6 +645,16 @@ export function useVoiceLive({ accessToken, voice, history, onVoiceSubstituted }
     quota,
     transcript,
     audioRef,
+    /**
+     * Flux du microphone de l'utilisateur, tel qu'il est envoyé au fournisseur.
+     * Lu par la ref au moment de l'analyse : il n'y a pas de raison de
+     * re-rendre l'interface quand la piste change de main.
+     */
+    get micStream() {
+      return streamRef.current
+    },
+    /** Flux audio reçu du fournisseur (voir `remoteStream` plus haut). */
+    remoteStream,
     start: startSession,
     stop,
     toggleMic,

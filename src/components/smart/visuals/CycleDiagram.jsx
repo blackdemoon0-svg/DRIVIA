@@ -33,7 +33,7 @@ const FALLBACK_STATE = ['admission', 'compression', 'detente', 'echappement']
 const FLOW_STYLE = {
   gas: { label: 'Gaz / fluide', color: '#60a5fa', dash: '6 4' },
   ignition: { label: 'Allumage', color: '#f472b6', dash: '2 3' },
-  energy: { label: 'Énergie', color: '#c084fc', dash: 'none' },
+  energy: { label: 'Énergie', color: '#f0d98c', dash: 'none' },
   mechanical: { label: 'Mécanique', color: '#fbbf24', dash: 'none' },
   control: { label: 'Commande', color: '#7dd3fc', dash: '5 4' },
   recovery: { label: 'Récupération', color: '#34d399', dash: '7 5' },
