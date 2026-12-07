@@ -157,8 +157,15 @@ export function useSpeakerDetection({ userMeter, assistantMeter, transcript, act
     const tick = () => {
       if (stopped) return
       const now = Date.now()
-      const userLevel = userMeter?.level?.() ?? 0
-      const assistantLevel = assistantMeter?.level?.() ?? 0
+      // `peek()` et non `level()` : la détection OBSERVE, elle ne fait pas
+      // avancer le lissage. Interroger à 20 Hz avec `level()` retarderait la
+      // montée de la forme dessinée à 60 Hz — les deux lectures se voleraient
+      // l'intégration du temps. Repli sur `level()` pour un analyseur qui
+      // n'exposerait pas `peek()`.
+      const read = (meter) =>
+        typeof meter?.peek === 'function' ? meter.peek() : meter?.level?.() ?? 0
+      const userLevel = read(userMeter)
+      const assistantLevel = read(assistantMeter)
       const { role, at } = transcriptRef.current
       const sinceTranscript = at ? now - at : Infinity
 

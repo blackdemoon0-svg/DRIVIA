@@ -41,35 +41,54 @@ export default function VoiceStage({
   const dialogRef = useRef(null)
   const userMeterRef = useRef(null)
   const assistantMeterRef = useRef(null)
-  const [meters, setMeters] = useState({ user: null, assistant: null })
+  // L'état ne sert plus qu'aux témoins ; les analyseurs transmis au visualiseur
+  // viennent directement de `created`, ci-dessous.
+
+  // ── Analyseurs créés PENDANT le rendu, pas dans un effet ──
+  //
+  // L'ordre des effets React est celui des enfants avant le parent : le
+  // visualiseur (enfant) s'initialise AVANT l'effet du panneau. Créés dans un
+  // effet, les analyseurs du panneau arrivaient donc trop tard — le visualiseur
+  // avait déjà ouvert les siens, et les deux paires restaient actives pour le
+  // même flux. Mesuré : deux `createMediaStreamSource` par piste, et une forme
+  // qui montait trois fois trop lentement parce que deux analyseurs se
+  // disputaient le même compteur de lecture.
+  //
+  // Les créer pendant le rendu, c'est s'assurer qu'ils existent quand le enfant
+  // se monte. Le cleanup reste dans un effet : libérer pendant le rendu serait
+  // une fuite si React abandonne le rendu.
+  const created = useMemo(() => {
+    const user = open && micStream ? createLevelMeter(micStream) : null
+    const assistant = open && remoteStream ? createLevelMeter(remoteStream) : null
+    return { user, assistant }
+  }, [open, micStream, remoteStream])
   const [measured, setMeasured] = useState({ user: false, assistant: false })
 
-  // ── Une mesure par flux, créée et détruite avec lui ──
+  // ── Publication puis libération des analyseurs ──
   //
-  // Les deux analyseurs sont indépendants : le niveau du micro ne peut donc pas
-  // contaminer l'animation de VEYVRO, et réciproquement. C'est la condition pour
-  // que les deux états soient réellement distincts.
+  // Les analyseurs sont créés pendant le rendu (voir ci-dessus) : cet effet les
+  // publie pour le visualiseur et pour les témoins, puis libère ceux de la
+  // création précédente. Un seul `createLevelMeter` par flux, donc un seul
+  // `createMediaStreamSource` — et deux flux réellement indépendants.
   useEffect(() => {
     const previousUser = userMeterRef.current
     const previousAssistant = assistantMeterRef.current
 
-    const user = open && micStream ? createLevelMeter(micStream) : null
-    const assistant = open && remoteStream ? createLevelMeter(remoteStream) : null
+    userMeterRef.current = created.user
+    assistantMeterRef.current = created.assistant
 
-    userMeterRef.current = user
-    assistantMeterRef.current = assistant
-    setMeters({ user, assistant })
-
+    // L'ancien analyseur est libéré APRÈS que le nouveau est en place : le
+    // visualiseur ne doit jamais se retrouver sans aucune mesure entre deux.
     previousUser?.dispose()
     previousAssistant?.dispose()
 
     return () => {
-      user?.dispose()
-      assistant?.dispose()
-      if (userMeterRef.current === user) userMeterRef.current = null
-      if (assistantMeterRef.current === assistant) assistantMeterRef.current = null
+      created.user?.dispose()
+      created.assistant?.dispose()
+      if (userMeterRef.current === created.user) userMeterRef.current = null
+      if (assistantMeterRef.current === created.assistant) assistantMeterRef.current = null
     }
-  }, [open, micStream, remoteStream])
+  }, [created])
 
   // Le témoin de mesure : il n'apparaît que si un analyseur produit réellement
   // des valeurs. C'est la preuve, à l'écran, que la forme réagit à un flux et
@@ -89,8 +108,8 @@ export default function VoiceStage({
   }, [open, status])
 
   const speaking = useSpeakerDetection({
-    userMeter: meters.user,
-    assistantMeter: meters.assistant,
+    userMeter: created.user,
+    assistantMeter: created.assistant,
     transcript,
     active: open && status === 'live',
   })
@@ -150,8 +169,8 @@ export default function VoiceStage({
       <VoiceVisualizer
         micStream={micStream}
         remoteStream={remoteStream}
-        userMeter={meters.user}
-        assistantMeter={meters.assistant}
+        userMeter={created.user}
+        assistantMeter={created.assistant}
         micEnabled={micEnabled}
         speaking={status === 'live' ? speaking : 'idle'}
         status={status}

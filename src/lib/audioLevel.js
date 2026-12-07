@@ -97,7 +97,8 @@ export function smoothLevel(previous, target, dt = 1 / 60) {
  * Ouvre une mesure sur un flux audio.
  *
  * Rend un contrôle :
- *   • `level()`   — intensité lissée 0…1, à appeler dans la boucle de rendu ;
+ *   • `level()`   — intensité lissée 0…1, lecture PURE (autant d'appels qu'on veut) ;
+ *   • `peek()`    — identique à `level()`, nom explicite pour un second lecteur ;
  *   • `raw()`     — intensité non lissée de la dernière mesure ;
  *   • `energy`    — RMS brut (getter), pour le diagnostic ;
  *   • `mode`      — 'worklet' | 'analyser' | 'none', exposé pour être vérifiable ;
@@ -124,8 +125,23 @@ export function createLevelMeter(stream, options = {}) {
   let rawLevel = 0
   let energy = 0
   let mode = 'none'
-  let lastAt = 0
+  // Instant du dernier pas de lissage. Il appartient à la boucle de MESURE :
+  // aucun lecteur ne le modifie, sinon deux consommateurs se voleraient le temps.
+  let lastAdvanceAt = 0
   let tickCount = 0
+
+  /**
+   * Fait avancer le lissage d'un pas de temps réel.
+   *
+   * Appelée par la boucle de MESURE, une fois par échantillon : c'est la seule
+   * cadence qui compte. Les lecteurs (`level`, `peek`) n'y touchent pas.
+   */
+  const advance = (now) => {
+    const dt = lastAdvanceAt ? (now - lastAdvanceAt) / 1000 : 1 / 60
+    lastAdvanceAt = now
+    tickCount += 1
+    smoothed = smoothLevel(smoothed, rawLevel, dt)
+  }
 
   const meter = {
     get energy() {
@@ -141,14 +157,24 @@ export function createLevelMeter(stream, options = {}) {
       return tickCount
     },
     raw: () => rawLevel,
-    level: () => {
-      const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
-      const dt = lastAt ? (now - lastAt) / 1000 : 1 / 60
-      lastAt = now
-      tickCount += 1
-      smoothed = smoothLevel(smoothed, rawLevel, dt)
-      return smoothed
-    },
+    /**
+     * Lecture PURE du niveau lissé.
+     *
+     * Aucun effet de bord : lire deux fois de suite donne la même valeur.
+     * C'est ce qui permet à plusieurs consommateurs — le rendu, la détection de
+     * locuteur, les témoins — de lire le MÊME niveau au même instant.
+     */
+    peek: () => smoothed,
+    /**
+     * Alias historique de `peek()`.
+     *
+     * Il faisait autrefois avancer le lissage, ce qui donnait un résultat
+     * différent au second appel de la même image : deux consommateurs se
+     * volaient l'intégration du temps, et la forme montait moins vite que le son
+     * qu'elle représentait. Le temps avance maintenant dans la boucle de mesure
+     * (`advance`, appelée une fois par échantillon lu), jamais dans un lecteur.
+     */
+    level: () => smoothed,
     dispose: () => {
       if (disposed) return
       disposed = true
@@ -215,6 +241,7 @@ export function createLevelMeter(stream, options = {}) {
         for (let i = 0; i < buffer.length; i += 1) sum += buffer[i] * buffer[i]
         energy = Math.sqrt(sum / buffer.length)
         rawLevel = rmsToLevel(energy)
+        advance(performance.now())
         rafId = requestAnimationFrame(tick)
       }
       rafId = requestAnimationFrame(tick)
@@ -267,6 +294,7 @@ export function createLevelMeter(stream, options = {}) {
           const rms = Number(event.data?.rms ?? 0)
           energy = Number.isFinite(rms) ? rms : 0
           rawLevel = rmsToLevel(energy)
+          advance(performance.now())
         }
         source.connect(worklet)
         worklet.connect(sink)

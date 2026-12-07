@@ -366,32 +366,50 @@ export default function VoiceVisualizer({ micStream, remoteStream, speaking = 'i
     let userMeter = null
     let assistantMeter = null
 
-    const syncMeters = () => {
+    // Chaque voie suit la MÊME règle : un analyseur externe s'il existe, sinon
+    // un analyseur créé ici. La comparaison porte sur la source réellement
+    // utilisée (`clé`), et non sur deux grandeurs différentes — c'était le
+    // défaut précédent : la clé pouvait être un flux d'un côté et un analyseur
+    // de l'autre, si bien que la condition était vraie à chaque passage et que
+    // l'analyseur externe était écrasé par un analyseur local. Résultat mesuré :
+    // deux analyseurs par piste, actifs en parallèle.
+    const update = (which) => {
       const { micStream: mic, remoteStream: remote } = streamsRef.current
       const provided = providedRef.current
 
-      // Un analyseur externe est utilisé tel quel : il n'est ni recréé ni
-      // libéré par ce composant, qui n'en est pas propriétaire.
-      if (provided.userMeter !== lastMic) {
-        if (!ownedUser) userMeter?.dispose()
-        userMeter = provided.userMeter ?? null
+      if (which === 'user') {
+        const external = provided.userMeter ?? null
+        const key = external ?? mic ?? null
+        if (key === lastMic) return
+        // On ne libère que ce que ce composant a créé : un analyseur fourni
+        // appartient à l'appelant, qui décide de sa durée de vie.
+        if (ownedUser) userMeter?.dispose()
+        userMeter = external
         ownedUser = false
         if (!userMeter && mic) {
           userMeter = createLevelMeter(mic)
           ownedUser = true
         }
-        lastMic = provided.userMeter ?? mic
+        lastMic = key
+        return
       }
-      if (provided.assistantMeter !== lastRemote) {
-        if (!ownedAssistant) assistantMeter?.dispose()
-        assistantMeter = provided.assistantMeter ?? null
-        ownedAssistant = false
-        if (!assistantMeter && remote) {
-          assistantMeter = createLevelMeter(remote)
-          ownedAssistant = true
-        }
-        lastRemote = provided.assistantMeter ?? remote
+
+      const external = provided.assistantMeter ?? null
+      const key = external ?? remote ?? null
+      if (key === lastRemote) return
+      if (ownedAssistant) assistantMeter?.dispose()
+      assistantMeter = external
+      ownedAssistant = false
+      if (!assistantMeter && remote) {
+        assistantMeter = createLevelMeter(remote)
+        ownedAssistant = true
       }
+      lastRemote = key
+    }
+
+    const syncMeters = () => {
+      update('user')
+      update('assistant')
     }
 
     // Branchement IMMÉDIAT, avant la première image : attendre le premier tick

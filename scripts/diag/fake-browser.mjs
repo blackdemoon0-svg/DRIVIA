@@ -183,6 +183,14 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
   // Horloge manuelle : avance de 16,7 ms par image, comme un écran à 60 Hz.
   // Indispensable car le lissage du niveau est fonction du temps réel.
   const clock = { t: 1000, step: 1000 / 60 }
+
+  // Effets de bord observables : c'est sur EUX que porte la garantie « aucun
+  // accès facturé sans compte », pas sur une intention dans un commentaire.
+  const permissions = {
+    getUserMedia: 0,
+    fetch: [],
+    peerConnections: 0,
+  }
   // `fetch` (Undici) utilise `performance.markResourceTiming` : un faux objet
   // trop pauvre le fait planter. On complète donc l'API réelle au lieu de la
   // remplacer entièrement.
@@ -221,6 +229,30 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
     const at = frames.findIndex((f) => f.id === id)
     if (at >= 0) frames.splice(at, 1)
   }
+  // `RTCPeerConnection` compté : ouvrir un pair est le premier pas d'une
+  // négociation vocale. Un test peut donc affirmer qu'aucun n'a été ouvert.
+  if (!window.RTCPeerConnection) {
+    // Constructeur VALIDE (le navigateur le considère comme pris en charge),
+    // mais qui se contente de compter : un test peut affirmer qu'aucun pair n'a
+    // été ouvert sans provoquer d'erreur parasite dans les composants qui se
+    // contentent de tester sa présence.
+    window.RTCPeerConnection = function FakeRTCPeerConnection() {
+      permissions.peerConnections += 1
+      this.connectionState = 'new'
+      this.onconnectionstatechange = null
+      this.ontrack = null
+      this.close = () => {}
+      this.createDataChannel = () => ({ addEventListener() {}, send() {}, close() {} })
+      this.createOffer = async () => ({ type: 'offer', sdp: '' })
+      this.setLocalDescription = async () => {}
+      this.setRemoteDescription = async () => {}
+      this.addTrack = () => {}
+      this.addEventListener = () => {}
+      this.getSenders = () => []
+    }
+  }
+  globalThis.RTCPeerConnection = window.RTCPeerConnection
+
   // Un microphone existe : sans cela, le bouton vocal se masque lui-même et le
   // test ne pourrait pas vérifier qu'il s'affiche. Le flux rendu n'est jamais lu
   // par un humain ici, seulement mesuré.
@@ -228,10 +260,29 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
     Object.defineProperty(window.navigator, 'mediaDevices', {
       configurable: true,
       value: {
-        getUserMedia: async () => new FakeMediaStream(new FakeTrack(new Float32Array(4096))),
+        getUserMedia: async () => {
+          // Compté : un test doit pouvoir affirmer qu'aucune demande de micro
+          // n'a été faite. Sans ce compteur, « aucun appel » resterait une
+          // intention plutôt qu'un fait observé.
+          permissions.getUserMedia += 1
+          return new FakeMediaStream(new FakeTrack(new Float32Array(4096)))
+        },
         enumerateDevices: async () => [],
       },
     })
+  }
+
+  // Node 22 expose son PROPRE `navigator` global, sans `mediaDevices` : il
+  // masque celui de jsdom, et tout test de capacité navigateur conclurait à tort
+  // que la voix n'est pas prise en charge. On expose donc celui de jsdom.
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      value: window.navigator,
+      configurable: true,
+      writable: true,
+    })
+  } catch {
+    /* environnement qui protège `navigator` : le test le signalera */
   }
 
   window.matchMedia = (query) => ({
@@ -379,7 +430,19 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
     dom.window.close()
   }
 
-  return { window, document: window.document, flushFrame, flushFrames, advance, clock, restore, canvases: canvasElements, FakeTrack, FakeMediaStream }
+  return {
+    window,
+    document: window.document,
+    flushFrame,
+    flushFrames,
+    advance,
+    clock,
+    permissions,
+    restore,
+    canvases: canvasElements,
+    FakeTrack,
+    FakeMediaStream,
+  }
 }
 
 /** Construit un signal sinusoïdal avec un RMS connu d'avance. */

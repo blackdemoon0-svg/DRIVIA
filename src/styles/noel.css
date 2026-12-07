@@ -1190,3 +1190,184 @@ textarea:focus {
   .vl-stage-btn:hover,
   .vl-stage-close:hover { transform: none; }
 }
+
+/* ============================================================
+   18. COMMANDES VOCALES AVANT CONNEXION
+
+   Les boutons restent VISIBLES et lisibles : ils font partie de ce
+   qu'un visiteur vient voir. Ils ne sont pas grisés au point de
+   sembler morts — un liseré doré dit « il manque un compte », pas
+   « cassé ». Le clic ouvre une invitation, jamais un échec muet.
+   ============================================================ */
+.composer-icon-button.is-locked,
+.voice-live-picker.is-locked {
+  position: relative;
+  border-color: rgba(212, 175, 55, 0.34);
+  color: var(--x-cream-2);
+  background: rgba(212, 175, 55, 0.07);
+}
+.composer-icon-button.is-locked:hover,
+.voice-live-picker.is-locked:hover {
+  border-color: rgba(247, 230, 168, 0.62);
+  background: rgba(212, 175, 55, 0.16);
+  color: var(--x-gold-100);
+}
+/* Un point d'or discret : présent, mais pas un cadenas géant qui
+   donnerait l'impression d'une fonctionnalité retirée. */
+.composer-icon-button.is-locked::after,
+.voice-live-picker.is-locked::after {
+  content: "";
+  position: absolute;
+  top: 3px; right: 3px;
+  width: 5px; height: 5px;
+  border-radius: 50%;
+  background: var(--x-gold-400);
+  box-shadow: 0 0 6px rgba(212, 175, 55, 0.9);
+}
+
+/* ── L'invitation ── */
+.voice-gate {
+  position: fixed;
+  top: calc(50% + var(--topbar-h) / 2);
+  left: calc(50% + var(--sidebar-w) / 2);
+  transform: translate(-50%, -50%);
+  z-index: 85;
+  width: min(440px, calc(100vw - 32px));
+  padding: 26px 26px 20px;
+  border-radius: 24px;
+  text-align: center;
+  background:
+    radial-gradient(110% 80% at 50% 0%, rgba(20, 80, 58, 0.45) 0%, transparent 60%),
+    radial-gradient(100% 70% at 50% 100%, rgba(125, 18, 32, 0.36) 0%, transparent 62%),
+    linear-gradient(168deg, rgba(13, 22, 17, 0.97), rgba(6, 10, 7, 0.99));
+  border: 1px solid rgba(212, 175, 55, 0.38);
+  box-shadow:
+    0 36px 90px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(247, 230, 168, 0.08),
+    0 0 60px rgba(212, 175, 55, 0.14);
+  backdrop-filter: blur(26px) saturate(1.2);
+  -webkit-backdrop-filter: blur(26px) saturate(1.2);
+  animation: vl-stage-in 0.36s cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+.voice-gate::before {
+  content: "";
+  position: absolute;
+  top: 0; left: 16%; right: 16%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(247, 230, 168, 0.9), transparent);
+}
+.voice-gate-close {
+  position: absolute;
+  top: 12px; right: 12px;
+  display: grid; place-items: center;
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  background: rgba(212, 175, 55, 0.06);
+  color: var(--x-cream-2);
+  transition: all 0.2s ease;
+}
+.voice-gate-close:hover {
+  background: rgba(212, 175, 55, 0.18);
+  color: var(--x-gold-100);
+}
+.voice-gate-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 46px; height: 46px;
+  margin-bottom: 12px;
+  border-radius: 50%;
+  color: var(--x-gold-200);
+  background: radial-gradient(circle at 34% 30%, rgba(247, 230, 168, 0.26), rgba(212, 175, 55, 0.08));
+  border: 1px solid rgba(212, 175, 55, 0.4);
+  box-shadow: 0 0 26px rgba(212, 175, 55, 0.26);
+}
+.voice-gate h2 {
+  margin: 0 0 10px;
+  font-size: 19px;
+  line-height: 1.32;
+  font-weight: 700;
+  background: var(--x-grad-gold);
+  -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.voice-gate-body {
+  margin: 0 0 14px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--x-cream-2);
+}
+.voice-gate-list {
+  margin: 0 0 18px;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+  display: grid;
+  gap: 7px;
+}
+.voice-gate-list li {
+  position: relative;
+  padding-left: 20px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--x-cream-3);
+}
+.voice-gate-list li::before {
+  content: "";
+  position: absolute;
+  left: 4px; top: 7px;
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--x-gold-400);
+  box-shadow: 0 0 8px rgba(212, 175, 55, 0.8);
+}
+.voice-gate-actions {
+  display: flex;
+  gap: 10px;
+}
+.voice-gate-primary,
+.voice-gate-secondary {
+  flex: 1;
+  padding: 11px 14px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 650;
+  transition: all 0.22s ease;
+}
+.voice-gate-primary {
+  border: 1px solid rgba(247, 230, 168, 0.6);
+  background: var(--x-grad-gold);
+  color: #14100a;
+}
+.voice-gate-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 26px rgba(212, 175, 55, 0.36);
+}
+.voice-gate-secondary {
+  border: 1px solid rgba(212, 175, 55, 0.34);
+  background: rgba(13, 22, 17, 0.7);
+  color: var(--x-cream-2);
+}
+.voice-gate-secondary:hover {
+  border-color: rgba(247, 230, 168, 0.55);
+  background: rgba(212, 175, 55, 0.12);
+  color: var(--x-gold-100);
+}
+.voice-gate-foot {
+  margin: 14px 0 0;
+  font-size: 11.5px;
+  color: var(--x-cream-3);
+}
+
+@media (max-width: 768px) {
+  .voice-gate {
+    left: 50%;
+    padding: 22px 18px 16px;
+  }
+  .voice-gate h2 { font-size: 17px; }
+  .voice-gate-actions { flex-direction: column; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-gate { animation: none !important; }
+  .voice-gate-primary:hover { transform: none; }
+}
