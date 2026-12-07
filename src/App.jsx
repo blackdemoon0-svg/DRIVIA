@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { useAuth } from './lib/auth'
 import { useChat } from './lib/useChat'
 import Scene from './components/scene/Scene'
+import ChristmasDecor from './components/ChristmasDecor'
 import Sidebar from './components/Sidebar'
 import Topbar from './components/Topbar'
 import HomeView from './components/HomeView'
@@ -149,6 +150,9 @@ export default function App() {
   return (
     <div className={`app-shell${hasMessages && isChatSurface ? ' is-chatting' : ''}`}>
       <Scene />
+      {/* Édition Spéciale Noël : décor commun à tous les écrans, monté une
+          seule fois ici. Comme <Scene/>, il est décoratif et ne capte aucun clic. */}
+      <ChristmasDecor />
       <Sidebar
         view={view}
         onNavigate={navigate}
