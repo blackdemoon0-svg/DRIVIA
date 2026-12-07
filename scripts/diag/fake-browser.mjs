@@ -32,6 +32,9 @@
  */
 
 import { JSDOM } from 'jsdom'
+import { createRequire } from 'node:module'
+
+const requireFromHere = createRequire(import.meta.url)
 
 /** Une piste audio synthétique, avec de vrais échantillons. */
 export class FakeTrack {
@@ -486,8 +489,56 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
     return gl
   }
 
+  // ── Vrai contexte Canvas 2D quand la bibliothèque est disponible ──
+  //
+  // Un test ne peut pas se contenter d'un objet qui accepte tous les appels :
+  // c'est ce qui a laissé passer trois correctifs invisibles. Si
+  // `@napi-rs/canvas` est installé, on renvoie un VRAI rasteriseur, et les
+  // pixels peuvent être relus. Sinon, on garde un objet inerte.
+  // Chargé de façon SYNCHRONE : `installFakeBrowser` n'est pas `async`, et un
+  // `await` ici en ferait une fonction asynchrone — le harnais renverrait une
+  // promesse et tous les tests existants tomberaient.
+  let napiCanvas = null
+  try {
+    napiCanvas = requireFromHere('@napi-rs/canvas')
+  } catch {
+    napiCanvas = null
+  }
+
   const originalGetContext = window.HTMLCanvasElement.prototype.getContext
   window.HTMLCanvasElement.prototype.getContext = function getContext(type, options) {
+    if (type === '2d' && napiCanvas) {
+      if (!this.__ctx2d) {
+        this.__ctx2d = napiCanvas.createCanvas(
+          Math.max(1, this.width || 300),
+          Math.max(1, this.height || 150),
+        )
+        this.__ctx2d.getContext('2d')
+      }
+      // Le contexte est synchronisé avec la taille demandée par le composant :
+      // `canvas.width = …` doit agrandir la vraie surface, comme au navigateur.
+      const surface = this.__ctx2d
+      const host = this
+      const ctx = surface.getContext('2d')
+      Object.defineProperty(host, 'width', {
+        configurable: true,
+        get: () => surface.width,
+        set: (value) => {
+          surface.width = Math.max(1, value)
+        },
+      })
+      Object.defineProperty(host, 'height', {
+        configurable: true,
+        get: () => surface.height,
+        set: (value) => {
+          surface.height = Math.max(1, value)
+        },
+      })
+      host.getImageData = (...args) => ctx.getImageData(...args)
+      host.__surface = surface
+      canvasElements.push(this)
+      return ctx
+    }
     if (type === 'webgl' || type === 'experimental-webgl') {
       if (!this.__gl) {
         this.__gl = createFakeGL()
