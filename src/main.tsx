@@ -33,3 +33,26 @@ createRoot(container).render(
     <Analytics />
   </React.StrictMode>
 )
+
+// ── Signal de démarrage ──
+//
+// L'écran de chargement écrit dans index.html attend cet attribut pour
+// disparaître. Il est posé dans le callback de rendu, donc APRÈS que React a
+// réellement inséré l'interface : si le montage échoue, l'écran de chargement
+// reste et son filet de sécurité affiche la panne au bout de 4 secondes, au
+// lieu de laisser l'utilisateur devant une page qui tourne dans le vide.
+//
+// Le signal n'utilise PAS `requestAnimationFrame` : cette fonction est suspendue
+// dans un onglet en arrière-plan, et l'écran de chargement ne disparaîtrait
+// jamais si l'utilisateur ouvrait le site dans un onglet non actif. `setTimeout`
+// s'exécute, lui, même quand la page n'est pas visible.
+function signalAppReady() {
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-app-ready', 'true')
+  }
+}
+if (typeof requestAnimationFrame === 'function') {
+  setTimeout(signalAppReady, 0)
+} else {
+  setTimeout(signalAppReady, 0)
+}
