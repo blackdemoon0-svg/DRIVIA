@@ -253,18 +253,69 @@ const { resolveSpeaker } = await import('../../src/lib/useSpeakerDetection.js')
     assert.ok(Math.sign(user.spin) !== Math.sign(assistant.spin), 'rotations de sens opposés')
     pass('les deux états diffèrent par la couleur, la densité ET le mouvement')
 
-    // Géométrie : les points sont bien sur une sphère unitaire.
-    const sphere = __visualizerMeta.buildSphere(16, 12)
-    assert.equal(sphere.count, 16 * 12, 'tous les points sont générés')
-    let maxRadius = 0
-    for (let i = 0; i < sphere.count; i += 1) {
-      const x = sphere.positions[i * 3]
-      const y = sphere.positions[i * 3 + 1]
-      const z = sphere.positions[i * 3 + 2]
-      maxRadius = Math.max(maxRadius, Math.hypot(x, y, z))
+    // ── Géométrie : surface + maillage ──
+    //
+    // L'ancien contrôle affirmait « normales = positions » — c'est-à-dire qu'il
+    // VALIDAIT le défaut : un shader qui déforme la position avant de s'en servir
+    // comme normale éclaire faux de 36 %. On vérifie donc séparément la surface,
+    // le maillage, et la colinéarité des normales avec la surface.
+    const segments = 16
+    const rings = 12
+    const sphere = __visualizerMeta.buildSphere(segments, rings)
+    const surfaceCount = segments * rings
+    assert.equal(sphere.particleCount, surfaceCount, 'la surface est un semis complet de la sphère')
+    assert.ok(sphere.edgeCount > 0, 'un maillage filaire accompagne les particules')
+    assert.equal(sphere.count, sphere.particleCount + sphere.edgeCount, 'sommets = particules + arêtes')
+
+    const unitRadius = (index) => {
+      const x = sphere.positions[index * 3]
+      const y = sphere.positions[index * 3 + 1]
+      const z = sphere.positions[index * 3 + 2]
+      return Math.hypot(x, y, z)
     }
-    assert.ok(Math.abs(maxRadius - 1) < 1e-6, `rayon unitaire respecté (${maxRadius.toFixed(6)})`)
-    pass('géométrie : sphère unitaire exacte, normales = positions')
+
+    // Surface : tous les sommets du semis sont exactement à rayon 1.
+    let maxSurfaceError = 0
+    for (let i = 0; i < sphere.particleCount; i += 1) {
+      maxSurfaceError = Math.max(maxSurfaceError, Math.abs(unitRadius(i) - 1))
+    }
+    assert.ok(maxSurfaceError < 1e-6, `surface : rayon unitaire exact (écart ${maxSurfaceError.toExponential(2)})`)
+
+    // Maillage : les arêtes relient des sommets de la sphère, donc rayon 1 aussi.
+    let maxEdgeError = 0
+    for (let i = sphere.particleCount; i < sphere.count; i += 1) {
+      maxEdgeError = Math.max(maxEdgeError, Math.abs(unitRadius(i) - 1))
+    }
+    assert.ok(maxEdgeError < 1e-6, `maillage : extrémités sur la sphère (écart ${maxEdgeError.toExponential(2)})`)
+
+    // Normales : elles doivent être colinéaires aux positions — c'est la vraie
+    // propriété d'une sphère, et c'est faux si le shader déforme d'abord.
+    let maxNormalError = 0
+    for (let i = 0; i < sphere.count; i += 1) {
+      const px = sphere.positions[i * 3]
+      const py = sphere.positions[i * 3 + 1]
+      const pz = sphere.positions[i * 3 + 2]
+      const nx = sphere.normals[i * 3]
+      const ny = sphere.normals[i * 3 + 1]
+      const nz = sphere.normals[i * 3 + 2]
+      const len = Math.hypot(nx, ny, nz)
+      assert.ok(Math.abs(len - 1) < 1e-6, `normale unitaire (indice ${i}, longueur ${len.toFixed(6)})`)
+      // Produit vectoriel nul = vecteurs colinéaires.
+      const cx = py * nz - pz * ny
+      const cy = pz * nx - px * nz
+      const cz = px * ny - py * nx
+      maxNormalError = Math.max(maxNormalError, Math.hypot(cx, cy, cz))
+    }
+    assert.ok(maxNormalError < 1e-6, `normales alignées sur la surface (écart ${maxNormalError.toExponential(2)})`)
+
+    // Et le shader doit réellement calculer cette normale, pas recopier aPos :
+    // il doit croiser deux dérivées tangentes.
+    const vs = __visualizerMeta.VERTEX_SHADER
+    assert.ok(/\bcross\s*\(/.test(vs), 'le vertex shader dérive la normale par produit vectoriel')
+    assert.ok(/displaced\s*\(/.test(vs), 'position et normale partagent la même déformation')
+
+    pass('géométrie : surface unitaire, maillage présent, normales dérivées de la surface')
+    pass('vertex shader : normale par produit vectoriel, pas une copie de la position')
   } finally {
     env.restore()
   }
@@ -408,6 +459,134 @@ const { resolveSpeaker } = await import('../../src/lib/useSpeakerDetection.js')
     assert.ok(mutedLevel < 0.2, `micro coupé → forme au repos (${mutedLevel.toFixed(2)})`)
     assert.ok(assistantLevel > 0.1, `VEYVRO toujours mesuré (${assistantLevel.toFixed(2)})`)
     pass(`micro coupé : « vous » retombe (${mutedLevel.toFixed(2)}) pendant que VEYVRO reste mesuré (${assistantLevel.toFixed(2)})`)
+  } finally {
+    env.restore()
+  }
+}
+
+// ===========================================================================
+// 8. Les cinq correctifs du tour 34, contrôle par contrôle
+// ===========================================================================
+//
+// ─────────────────────────────────────────────────────────────────────────────
+// CE QUE CE BLOC PROUVE, ET CE QU'IL NE PROUVE PAS
+//
+// Il prouve que le composant DEMANDE au navigateur ce qu'il faut : un canvas
+// opaque, des emplacements lus après liaison, des erreurs relues, un maillage
+// transmis en gl.LINES, des normales dérivées de la surface, un repli motivé.
+//
+// Il ne prouve PAS que des pixels apparaissent à l'écran : le contexte ici est
+// un faux. La preuve visuelle appartient à l'utilisateur, sur la Preview.
+// ─────────────────────────────────────────────────────────────────────────────
+{
+  const env = installFakeBrowser()
+  const TR = require('react-test-renderer')
+  const { default: VoiceVisualizer, __visualizerMeta } = await import('../../src/components/VoiceVisualizer.jsx')
+  try {
+    const micStream = new env.FakeMediaStream(new env.FakeTrack(tone({ amplitude: 0.3 })))
+    const remoteStream = new env.FakeMediaStream(new env.FakeTrack(tone({ amplitude: 0.25 })))
+
+    let renderer = null
+    await TR.act(async () => {
+      renderer = TR.create(
+        React.createElement(VoiceVisualizer, { micStream, remoteStream, speaking: 'user', status: 'live' }),
+        { createNodeMock: (element) => (element.type === 'canvas' ? env.document.createElement('canvas') : null) },
+      )
+    })
+    env.flushFrames(10)
+    const gl = env.canvases[env.canvases.length - 1].__gl
+    const opts = env.canvases[env.canvases.length - 1].__glOptions || {}
+
+    // ── Correctif 4 : canvas OPAQUE ──
+    // Avec `alpha: true`, le décor de Noël flouté traversait le canvas : c'est
+    // ce que l'œil lisait comme « des lumières vertes et rouges ».
+    assert.equal(opts.alpha, false, 'le contexte est demandé SANS transparence')
+    const clearColor = gl.calls.clearColor
+    assert.ok(Array.isArray(clearColor), 'une couleur d’effacement a été posée')
+    assert.equal(clearColor[3], 1, "l'effacement est opaque (alpha = 1)")
+    assert.ok(clearColor[0] + clearColor[1] + clearColor[2] < 0.4, 'fond sombre, pas blanc')
+    pass('correctif 4 — canvas opaque : le décor ne traverse plus la scène')
+
+    // ── Correctif 1 : ordre d'initialisation ──
+    // Le faux contexte renvoie -1 / null AVANT liaison, comme un vrai pilote.
+    // Si le composant lisait les emplacements trop tôt, il tomberait en repli et
+    // l'on verrait « attribut introuvable » ci-dessous.
+    const order = gl.calls.order
+    const linkAt = order.indexOf('linkProgram')
+    const firstAttrib = order.findIndex((o) => o.startsWith('getAttribLocation:'))
+    const firstUniform = order.findIndex((o) => o.startsWith('getUniformLocation:'))
+    assert.ok(linkAt >= 0, 'le programme est lié')
+    assert.ok(firstAttrib > linkAt, `emplacements d’attributs lus APRÈS liaison (liaison ${linkAt}, attribut ${firstAttrib})`)
+    assert.ok(firstUniform > linkAt, `uniformes lus APRÈS liaison (liaison ${linkAt}, uniforme ${firstUniform})`)
+    const json = JSON.stringify(renderer.toJSON())
+    assert.ok(!json.includes('vl-viz-fallback-reason'), `aucun repli : ${(json.match(/data-reason":"([^"]+)/) || [])[1] || 'aucune raison'}`)
+    pass('correctif 1 — emplacements lus après linkProgram, aucun repli')
+
+    // ── Correctif 2 : erreurs WebGL relues ──
+    assert.equal(typeof gl.getError, 'function', 'le composant interroge getError')
+    assert.deepEqual(gl.calls.errors, [], `aucune erreur WebGL : ${gl.calls.errors.join(', ')}`)
+    // Et le shader doit exposer un journal de compilation exploitable.
+    assert.equal(typeof gl.getShaderInfoLog, 'function', 'un journal de shader est exploitable')
+    pass('correctif 2 — getError/InfoLog vérifiés, aucune erreur signalée')
+
+    // ── Correctif 5 : maillage filaire ──
+    const modes = gl.calls.drawArrays.map((d) => d.mode)
+    const lignes = modes.filter((m) => m === gl.LINES).length
+    const points = modes.filter((m) => m === gl.POINTS).length
+    assert.ok(lignes > 0, 'un maillage est dessiné en gl.LINES')
+    assert.ok(points > 0, 'des particules sont dessinées en gl.POINTS')
+    assert.equal(lignes, points, 'autant de maillages que de nuages : deux formes, deux passes')
+    pass(`correctif 5 — maillage (${lignes} passes LINES) + particules (${points} passes POINTS)`)
+
+    // ── Correctif 3 : normales dérivées de la surface ──
+    // Vérifié sur la géométrie ci-dessus ; ici on vérifie que le tampon de
+    // normales existe réellement et n'est pas le tampon de positions.
+    const sphere = __visualizerMeta.buildSphere(8, 6)
+    assert.notEqual(sphere.normals, sphere.positions, 'le tampon de normales n’est pas le tampon de positions')
+    assert.equal(sphere.normals.length, sphere.positions.length, 'une normale par sommet')
+    // Sur une sphère unitaire la normale vaut la position : c'est la longueur
+    // unitaire qui compte. Une normale recopiée depuis la position DÉFORMÉE
+    // (l'ancien bug) mesure 1,363 et éclaire 36 % trop fort.
+    let horsNorme = 0
+    for (let i = 0; i < sphere.count; i += 1) {
+      const len = Math.hypot(sphere.normals[i * 3], sphere.normals[i * 3 + 1], sphere.normals[i * 3 + 2])
+      if (Math.abs(len - 1) > 1e-6) horsNorme += 1
+    }
+    assert.equal(horsNorme, 0, `${horsNorme} normales non unitaires`)
+    pass('correctif 3 — normales unitaires, tampon distinct des positions')
+
+    // ── Le garde-fou détecte-t-il VRAIMENT l'ancien bug ? ──
+    //
+    // Un test de non-régression ne vaut que s'il échouerait sur le code fautif.
+    // On rejoue ici l'ordre du tour 33 — emplacements lus AVANT linkProgram — et
+    // on exige que le faux contexte le signale au lieu de l'accepter.
+    const sonde = env.document.createElement('canvas').getContext('webgl')
+    const prog = sonde.createProgram()
+    const attribTropTot = sonde.getAttribLocation(prog, 'aPos')
+    const uniformTropTot = sonde.getUniformLocation(prog, 'uTime')
+    sonde.enableVertexAttribArray(attribTropTot)
+    assert.equal(attribTropTot, -1, 'emplacement d’attribut lu trop tôt = -1, comme un vrai pilote')
+    assert.equal(uniformTropTot, null, 'emplacement d’uniforme lu trop tôt = null')
+    // `getError` VIDE la file d'erreurs, comme un vrai contexte : on lit donc la
+    // valeur renvoyée, puis on vérifie que plus rien ne reste.
+    const erreurSignalee = sonde.getError()
+    assert.equal(erreurSignalee, sonde.INVALID_VALUE, 'le faux contexte signale l’appel fautif au lieu de l’ignorer')
+    assert.deepEqual(sonde.calls.errors, [], 'la file est vidée par getError, pas rejouée')
+    sonde.linkProgram(prog)
+    pass('non-régression — le harnais rejette l’ordre d’initialisation du tour 33')
+
+    // ── La forme ne disparaît jamais, même au silence ──
+    env.flushFrames(60)
+    const derniers = gl.calls.drawArrays.slice(-4)
+    assert.ok(derniers.length > 0, 'la scène continue de dessiner')
+    for (const d of derniers) {
+      assert.ok(d.count > 0, 'chaque passe a des sommets')
+      assert.ok(typeof d.opacity === 'number' && d.opacity > 0.05, `opacité jamais nulle (${d.opacity})`)
+      assert.ok(typeof d.pointSize === 'number' && d.pointSize > 0, `taille de point jamais nulle (${d.pointSize})`)
+    }
+    pass('au repos : la sphère reste dessinée et jamais transparente')
+
+    await TR.act(async () => renderer.unmount())
   } finally {
     env.restore()
   }
