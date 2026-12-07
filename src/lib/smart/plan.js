@@ -41,7 +41,7 @@ const RULES = [
         { from: 'inverter', to: 'battery', label: 'recharge', flow: 'recovery' },
       ],
       notes: [
-        'Le flux d\'énergie va de la batterie vers les roues (flèches pleines violettes).',
+        'Le flux d\'énergie va de la batterie vers les roues (flèches pleines dorées).',
         'Les signaux de commande pilotent sans transporter d\'énergie (pointillés).',
         'En freinage, le flux s\'inverse : les roues entraînent le moteur, qui recharge la batterie.',
       ],

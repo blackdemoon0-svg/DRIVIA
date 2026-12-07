@@ -673,7 +673,7 @@
   transition: fill 0.2s ease, stroke 0.2s ease;
 }
 .sr-concept-node:hover circle { fill: rgba(48, 32, 78, 0.95); stroke: var(--border-strong); }
-.sr-concept-node.is-active circle { fill: rgba(124, 58, 237, 0.35); stroke: var(--accent-2); stroke-width: 2.2; }
+.sr-concept-node.is-active circle { fill: rgba(156, 107, 31, 0.35); stroke: var(--accent-2); stroke-width: 2.2; }
 .sr-concept-label { fill: #efe8d9; font-size: 10.5px; pointer-events: none; }
 .sr-concept-node:focus-visible circle { stroke: var(--accent-2); stroke-width: 2.5; }
 .sr-concept-links { margin: 8px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); }
@@ -1340,7 +1340,7 @@
   font-size: 9.5px; font-weight: 650; letter-spacing: 0.03em;
   border: 1px solid var(--border);
 }
-.sr-journey-tag.is-request { color: #d8b4fe; background: rgba(238, 211, 122, 0.14); }
+.sr-journey-tag.is-request { color: #f7e6a8; background: rgba(238, 211, 122, 0.14); }
 .sr-journey-tag.is-response { color: #4fd6ab; background: rgba(47, 191, 143, 0.14); }
 .sr-journey-tag.is-side { color: #eed37a; background: rgba(238, 211, 122, 0.14); }
 

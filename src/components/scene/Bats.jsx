@@ -15,7 +15,7 @@ function Bat() {
         className="bat-wings"
         d="M32 14 C26 6 16 4 8 8 C12 10 12 14 10 18 C18 16 24 18 30 22 L32 20 L34 22 C40 18 46 16 54 18 C52 14 52 10 56 8 C48 4 38 6 32 14 Z"
         fill="#0a0714"
-        stroke="rgba(168,85,247,0.5)"
+        stroke="rgba(190,30,45,0.5)"
         strokeWidth="0.8"
       />
       <ellipse cx="32" cy="17" rx="3" ry="5" fill="#0a0714" />
