@@ -1093,6 +1093,37 @@ textarea:focus {
   50%      { transform: scale(1.06); opacity: 1; }
 }
 
+/* Raison technique d'un échec de rendu : visible à l'écran, pas seulement en
+   console. Sans cela, un échec sur un appareil qu'on ne voit pas reste
+   indétectable — c'est ce qui a masqué la panne du visualiseur. */
+.vl-viz-fallback-reason {
+  position: absolute;
+  left: 10px; right: 10px; bottom: 30px;
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: rgba(120, 12, 22, 0.42);
+  border: 1px solid rgba(240, 144, 143, 0.4);
+  color: #ffd9d3;
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-align: center;
+  word-break: break-word;
+}
+
+/* Diagnostic vivant : images par seconde, appels de dessin, taille réelle du
+   canvas. Discret, mais il prouve que la boucle de rendu tourne. */
+.vl-viz-diagnostic {
+  position: absolute;
+  right: 8px; bottom: 6px;
+  margin: 0;
+  font-size: 9.5px;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+  color: rgba(233, 226, 208, 0.42);
+  pointer-events: none;
+}
+
 .vl-viz-label {
   position: absolute;
   bottom: 8px; left: 0; right: 0;

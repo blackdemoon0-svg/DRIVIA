@@ -32,6 +32,9 @@
  */
 
 import { JSDOM } from 'jsdom'
+import { createRequire } from 'node:module'
+
+const requireFromHere = createRequire(import.meta.url)
 
 /** Une piste audio synthétique, avec de vrais échantillons. */
 export class FakeTrack {
@@ -319,10 +322,37 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
    * forme a bien reçu le niveau mesuré — sans quoi on testerait seulement que du
    * code s'exécute.
    */
-  const createFakeGL = () => {
-    const calls = { drawArrays: [], uniform1f: [], uniform3fv: [], clear: 0 }
-    let currentProgram = null
-    return {
+  /**
+   * Faux contexte WebGL — version STRICTE.
+   *
+   * ───────────────────────────────────────────────────────────────────────────
+   * POURQUOI STRICT, ET CE QUE CELA A COÛTÉ DE NE PAS L'ÊTRE
+   *
+   * La première version de ce faux contexte acceptait tout : `getAttribLocation`
+   * renvoyait toujours 0 ou 1, `getUniformLocation` renvoyait le nom, et
+   * `getError` n'existait même pas. Les 17 contrôles du visualiseur passaient
+   * donc au vert sur un composant qui n'affichait RIEN en production, parce que
+   * les emplacements y étaient lus après `linkProgram`.
+   *
+   * Ce faux contexte reproduit maintenant la règle réelle : avant la liaison,
+   * les emplacements sont inconnus (-1 et null) ; après, ils sont valides. Et il
+   * journalise les erreurs comme un vrai pilote. Un test peut donc affirmer que
+   * l'ordre d'initialisation est correct — ce qu'aucun test ne faisait.
+   */
+  const createFakeGL = ({ strict = true } = {}) => {
+    const calls = {
+      drawArrays: [],
+      drawElements: [],
+      uniform1f: [],
+      uniform3fv: [],
+      clear: 0,
+      errors: [],
+      order: [],
+    }
+    let linked = false
+    const locationCache = { attrib: new Map(), uniform: new Map() }
+
+    const gl = {
       calls,
       VERTEX_SHADER: 1,
       FRAGMENT_SHADER: 2,
@@ -332,21 +362,36 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
       STATIC_DRAW: 6,
       FLOAT: 7,
       POINTS: 8,
-      BLEND: 9,
-      SRC_ALPHA: 10,
-      ONE_MINUS_SRC_ALPHA: 11,
-      COLOR_BUFFER_BIT: 12,
-      DEPTH_BUFFER_BIT: 13,
-      createShader: () => ({}),
+      LINES: 9,
+      BLEND: 10,
+      SRC_ALPHA: 11,
+      ONE_MINUS_SRC_ALPHA: 12,
+      COLOR_BUFFER_BIT: 13,
+      DEPTH_BUFFER_BIT: 14,
+      ELEMENT_ARRAY_BUFFER: 15,
+      UNSIGNED_SHORT: 16,
+      TRIANGLES: 17,
+      VERSION: 18,
+      INVALID_ENUM: 0x0500,
+      INVALID_VALUE: 0x0501,
+      INVALID_OPERATION: 0x0502,
+      OUT_OF_MEMORY: 0x0505,
+      INVALID_FRAMEBUFFER_OPERATION: 0x0506,
+      createShader: () => ({ __shader: true }),
       shaderSource() {},
       compileShader() {},
       getShaderParameter: () => true,
+      getShaderInfoLog: () => '',
       deleteShader() {},
-      createProgram: () => ({}),
+      createProgram: () => ({ __program: true }),
       attachShader() {},
-      linkProgram() {},
+      linkProgram() {
+        linked = true
+        calls.order.push('linkProgram')
+      },
       getProgramParameter: () => true,
-      useProgram: () => {},
+      getProgramInfoLog: () => '',
+      useProgram() {},
       deleteProgram() {},
       createBuffer: () => ({}),
       bindBuffer() {},
@@ -354,13 +399,43 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
         calls.lastBufferSize = data.length
       },
       deleteBuffer() {},
-      getAttribLocation: (_, name) => (name === 'aPos' ? 0 : 1),
-      getUniformLocation: (_, name) => name,
-      enableVertexAttribArray() {},
-      vertexAttribPointer() {},
+      // ── Emplacements : invalides AVANT liaison, comme un vrai pilote ──
+      getAttribLocation(_, name) {
+        calls.order.push(`getAttribLocation:${name}`)
+        if (strict && !linked) return -1
+        // `__unusedAttributes` reproduit le comportement du vrai compilateur :
+        // un attribut déclaré mais jamais utilisé est absent du programme lié,
+        // et son emplacement vaut -1. C'est exactement le défaut qui a rendu le
+        // visualiseur invisible dans l'application.
+        if ((globalThis.__fakeGlUnusedAttributes || []).includes(name)) return -1
+        if (!locationCache.attrib.has(name)) locationCache.attrib.set(name, locationCache.attrib.size)
+        return locationCache.attrib.get(name)
+      },
+      getUniformLocation(_, name) {
+        calls.order.push(`getUniformLocation:${name}`)
+        if (strict && !linked) return null
+        if (!locationCache.uniform.has(name)) locationCache.uniform.set(name, name)
+        return locationCache.uniform.get(name)
+      },
+      enableVertexAttribArray(index) {
+        // Un index négatif est une erreur INVALID_VALUE côté WebGL, et c'est
+        // exactement ce que produisait un emplacement lu trop tôt. On la signale
+        // au lieu de l'ignorer en silence.
+        if (strict && (!Number.isInteger(index) || index < 0)) {
+          calls.errors.push('INVALID_VALUE(enableVertexAttribArray)')
+        }
+      },
+      vertexAttribPointer(index) {
+        if (strict && (!Number.isInteger(index) || index < 0)) {
+          calls.errors.push('INVALID_VALUE(vertexAttribPointer)')
+        }
+      },
       enable() {},
       blendFunc() {},
-      clearColor() {},
+      disable() {},
+      clearColor(r = 0, g = 0, b = 0, a = 1) {
+        calls.clearColor = [r, g, b, a]
+      },
       clear() {
         calls.clear += 1
         // Les mesures de l'image sont relevées ici : chaque image commence par un
@@ -371,25 +446,107 @@ export function installFakeBrowser({ width = 560, height = 280 } = {}) {
       uniform1f(loc, value) {
         calls.currentUniforms = calls.currentUniforms || {}
         calls.currentUniforms[loc] = value
+        // Le nom est conservé : les tests peuvent ainsi vérifier un uniforme
+        // précis (uScale, uLevel) et pas seulement « un nombre a été transmis ».
         calls.uniform1f.push([loc, value])
       },
       uniform3fv(loc, value) {
         calls.currentUniforms = calls.currentUniforms || {}
         calls.currentUniforms[loc] = Array.from(value)
       },
-      drawArrays(_, first, count) {
-        calls.drawArrays.push({ count, level: calls.currentUniforms?.uLevel ?? null, spin: calls.currentUniforms?.uSpin ?? null, seed: calls.currentUniforms?.uSeed ?? null })
+      drawArrays(mode, first, count) {
+        calls.drawArrays.push({
+          mode,
+          first,
+          count,
+          level: calls.currentUniforms?.uLevel ?? null,
+          spin: calls.currentUniforms?.uSpin ?? null,
+          seed: calls.currentUniforms?.uSeed ?? null,
+          opacity: calls.currentUniforms?.uOpacity ?? null,
+          pointSize: calls.currentUniforms?.uPointSize ?? null,
+        })
+      },
+      drawElements(mode, count, type, offset) {
+        calls.drawElements.push({
+          mode,
+          count,
+          offset,
+          level: calls.currentUniforms?.uLevel ?? null,
+          opacity: calls.currentUniforms?.uOpacity ?? null,
+          seed: calls.currentUniforms?.uSeed ?? null,
+        })
+      },
+      getError() {
+        const next = calls.errors.shift()
+        return next ? this.INVALID_VALUE : 0
       },
       getExtension: () => ({ loseContext() {} }),
       getParameter: () => 4096,
     }
+    // Sans ce `return`, `getContext` renvoyait `undefined` et le composant
+    // prenait son repli : deux tests tombaient en « WebGL indisponible » alors
+    // que le faux contexte, lui, était bien construit.
+    return gl
+  }
+
+  // ── Vrai contexte Canvas 2D quand la bibliothèque est disponible ──
+  //
+  // Un test ne peut pas se contenter d'un objet qui accepte tous les appels :
+  // c'est ce qui a laissé passer trois correctifs invisibles. Si
+  // `@napi-rs/canvas` est installé, on renvoie un VRAI rasteriseur, et les
+  // pixels peuvent être relus. Sinon, on garde un objet inerte.
+  // Chargé de façon SYNCHRONE : `installFakeBrowser` n'est pas `async`, et un
+  // `await` ici en ferait une fonction asynchrone — le harnais renverrait une
+  // promesse et tous les tests existants tomberaient.
+  let napiCanvas = null
+  try {
+    napiCanvas = requireFromHere('@napi-rs/canvas')
+  } catch {
+    napiCanvas = null
   }
 
   const originalGetContext = window.HTMLCanvasElement.prototype.getContext
-  window.HTMLCanvasElement.prototype.getContext = function getContext(type) {
+  window.HTMLCanvasElement.prototype.getContext = function getContext(type, options) {
+    if (type === '2d' && napiCanvas) {
+      if (!this.__ctx2d) {
+        this.__ctx2d = napiCanvas.createCanvas(
+          Math.max(1, this.width || 300),
+          Math.max(1, this.height || 150),
+        )
+        this.__ctx2d.getContext('2d')
+      }
+      // Le contexte est synchronisé avec la taille demandée par le composant :
+      // `canvas.width = …` doit agrandir la vraie surface, comme au navigateur.
+      const surface = this.__ctx2d
+      const host = this
+      const ctx = surface.getContext('2d')
+      Object.defineProperty(host, 'width', {
+        configurable: true,
+        get: () => surface.width,
+        set: (value) => {
+          surface.width = Math.max(1, value)
+        },
+      })
+      Object.defineProperty(host, 'height', {
+        configurable: true,
+        get: () => surface.height,
+        set: (value) => {
+          surface.height = Math.max(1, value)
+        },
+      })
+      host.getImageData = (...args) => ctx.getImageData(...args)
+      host.__surface = surface
+      canvasElements.push(this)
+      return ctx
+    }
     if (type === 'webgl' || type === 'experimental-webgl') {
       if (!this.__gl) {
         this.__gl = createFakeGL()
+        // Les options d'ouverture sont conservées : c'est par elles qu'on prouve
+        // que le canvas est opaque (`alpha: false`) et cesse de laisser passer
+        // le décor flou qui faisait « des lumières vertes et rouges ».
+        this.__glOptions = options || null
+        this.__glType = type
         canvasElements.push(this)
       }
       return this.__gl

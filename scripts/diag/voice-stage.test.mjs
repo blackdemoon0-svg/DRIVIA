@@ -191,12 +191,19 @@ const textOf = (node) => {
   const viz = r.root.findAllByType(VoiceVisualizer)
   assert.equal(viz.length, 1, 'la scène est rendue même sans flux')
   // Les niveaux doivent rester à zéro : pas de mouvement de façade.
-  const gl = env.canvases[env.canvases.length - 1]?.__gl
+  //
+  // Le visualiseur dessine désormais en Canvas 2D : les niveaux ne sont plus
+  // transmis à un shader mais publiés dans le diagnostic du composant, ce qui
+  // est tout aussi vérifiable — et lisible depuis l'application.
   for (let i = 0; i < 6; i += 1) env.flushFrame()
-  const levels = gl.calls.drawArrays.map((d) => d.level)
-  const maxLevel = levels.length ? Math.max(...levels) : 0
-  assert.ok(maxLevel < 0.06, `sans flux, aucun niveau inventé (max ${maxLevel.toFixed(3)})`)
-  pass('sans flux audio : la forme reste au repos, aucune animation simulateur')
+  const vizNode = r.root.findAllByType('canvas')[0]
+  const niveaux = String(vizNode.props['data-viz-levels'] ?? '0/0')
+  const [niveauUser, niveauAssistant] = niveaux.split('/').map(Number)
+  assert.ok(
+    niveauUser < 0.06 && niveauAssistant < 0.06,
+    `sans flux, aucun niveau inventé (${niveaux})`,
+  )
+  pass(`sans flux audio : la forme reste au repos, aucun niveau simulé (${niveaux})`)
   await TR.act(async () => r.unmount())
 }
 

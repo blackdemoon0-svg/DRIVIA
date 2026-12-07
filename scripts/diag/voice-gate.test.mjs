@@ -279,18 +279,26 @@ const byLabel = (renderer, fragment) =>
   await TR.act(async () => {
     await new Promise((r) => setTimeout(r, 60))
   })
-  for (let i = 0; i < 40; i += 1) env.flushFrame()
+  // Les images doivent être exécutées DANS `act` : le diagnostic est un état
+  // React mis à jour depuis la boucle de rendu. Hors `act`, l'arbre lu reste
+  // celui du premier rendu et les niveaux affichés sont périmés.
+  await TR.act(async () => {
+    for (let i = 0; i < 90; i += 1) env.flushFrame()
+  })
 
-  const gl = env.canvases[env.canvases.length - 1].__gl
-  const levels = gl.calls.drawArrays.map((d) => d.level)
-  // La valeur transmise au shader est le niveau MESURÉ multiplié par le poids de
-  // la forme ; on vérifie donc la progression, pas un seuil absolu. Un niveau
-  // figé serait le signe d'une mesure morte.
-  const max = Math.max(...levels)
-  const min = Math.min(...levels)
-  assert.ok(max > 0.3, `la 3D réagit au flux réel (max ${max.toFixed(2)})`)
+  // Le visualiseur dessine en Canvas 2D : les niveaux mesurés sont publiés dans
+  // le diagnostic du canvas, ce qui se vérifie aussi bien qu'un uniforme.
+  const canvasNode = renderer.root.findAllByType('canvas')[0]
+  const niveaux = String(canvasNode.props['data-viz-levels'] ?? '0/0')
+  const [niveauVous, niveauVeyvro] = niveaux.split('/').map(Number)
+  // On vérifie la progression, pas un seuil absolu : un niveau figé serait le
+  // signe d'une mesure morte.
+  const max = Math.max(niveauVous, niveauVeyvro)
+  const min = Math.min(niveauVous, niveauVeyvro)
+  assert.ok(max > 0.3, `la visualisation réagit au flux réel (max ${max.toFixed(2)})`)
   assert.ok(max > min, `les deux formes ne reçoivent pas la même valeur (${min.toFixed(2)} … ${max.toFixed(2)})`)
-  pass(`connecté : la visualisation 3D réactive au flux réel est intacte (${min.toFixed(2)} … ${max.toFixed(2)})`)
+  assert.equal(canvasNode.props['data-viz-engine'], 'canvas2d', 'le moteur Canvas 2D est actif')
+  pass(`connecté : la visualisation réactive au flux réel est intacte (${min.toFixed(2)} … ${max.toFixed(2)})`)
 
   await TR.act(async () => renderer.unmount())
 }
