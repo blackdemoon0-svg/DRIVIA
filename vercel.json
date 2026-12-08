@@ -84,11 +84,5 @@
         }
       ]
     }
-  ],
-  "crons": [
-    {
-      "path": "/api/image-purge",
-      "schedule": "0 4 * * *"
-    }
   ]
 }
