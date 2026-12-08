@@ -100,7 +100,16 @@ export function useChat() {
             if (last?.role !== 'assistant') return prev
             return [
               ...prev.slice(0, -1),
-              { ...last, content: imageFence({ status: 'ready', ...result, url: result.remoteUrl }) },
+              {
+                ...last,
+                content: imageFence({
+                  status: 'ready',
+                  ...result,
+                  url: result.remoteUrl,
+                  // Conservé pour que « Régénérer » n'impute pas un second crédit.
+                  requestId: result.requestId,
+                }),
+              },
             ]
           })
         } catch (err) {
