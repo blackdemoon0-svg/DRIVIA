@@ -42,6 +42,8 @@
     "test:sdp-transmission": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/sdp-transmission.test.mjs",
     "test:preview-credit": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-credit.test.mjs",
     "ai:models": "tsx scripts/ai-model-check.mjs",
+    "ai:images": "tsx scripts/ai-image-check.mjs",
+    "diag:images": "tsx scripts/diag/image-readiness.mjs",
     "test:plan-change": "tsx scripts/paddle-plan-change.test.mjs",
     "test:activation": "tsx scripts/paddle-activation.test.mjs",
     "test:preview-playback": "node --import tsx --import ./scripts/diag/register.mjs scripts/diag/preview-playback.test.mjs",
@@ -51,7 +53,9 @@
     "test:app-boot": "node scripts/diag/app-boot.test.mjs",
     "test:voice-stage": "tsx scripts/diag/voice-stage.test.mjs",
     "test:speaker": "tsx scripts/diag/speaker-detection.test.mjs",
-    "test:voice-gate": "tsx scripts/diag/voice-gate.test.mjs"
+    "test:voice-gate": "tsx scripts/diag/voice-gate.test.mjs",
+    "test:image": "tsx scripts/image.test.mjs",
+    "test:image-sql": "tsx scripts/sql/image-usage.sql.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

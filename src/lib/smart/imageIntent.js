@@ -102,7 +102,10 @@ export function detectImageIntent(text) {
     width: aspect.width,
     height: aspect.height,
     seed: randomSeed(),
-    model: 'sana',
+    // Le modèle n'est plus choisi par le client : le serveur décide de la
+    // qualité et du modèle selon le plan. Le champ reste vide pour que les
+    // anciens blocs qui le renseignaient demeurent lisibles.
+    model: '',
   }
 }
 

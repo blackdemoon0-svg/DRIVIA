@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useCallback, useRef } from 'react'
-import { generateImage, imageFence } from '../../lib/smart/imageService'
+import { generateImage, imageFence, isLegacyImageUrl } from '../../lib/smart/imageService'
 import { nextSeed } from '../../lib/smart/imageIntent'
 import { useScene } from '../../lib/scene'
 import { ZoomIcon, DownloadIcon, RefreshIcon, CloseIcon, AlertIcon, ImageIcon } from '../Icons'
@@ -45,7 +45,14 @@ function Lightbox({ src, alt, onClose }) {
 
 export default memo(function GeneratedImage({ data, onUpdate }) {
   const { reducedMotion } = useScene()
-  const [displayUrl, setDisplayUrl] = useState(data.url ?? null)
+  // L'URL affichée vient du contenu persisté, jamais d'un état local : une
+  // conversation rechargée retrouve donc son image sans re-génération, et un
+  // lien signé rafraîchi par /api/image-file la ressuscite sans dépense.
+  const [renewedUrl, setRenewedUrl] = useState(null)
+  const [urlRetried, setUrlRetried] = useState(false)
+  const sourceUrl = renewedUrl ?? data.url ?? null
+  // Une image produite par l'ancien système (proxy supprimé) ne répondra plus.
+  const legacy = data.status === 'ready' && isLegacyImageUrl(data.url)
   const [imgLoaded, setImgLoaded] = useState(false)
   const [imgError, setImgError] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -59,17 +66,18 @@ export default memo(function GeneratedImage({ data, onUpdate }) {
     return () => { mounted.current = false }
   }, [])
 
-  // Au-delà de 15 s, on explique pourquoi l'attente se prolonge (limite du
-  // fournisseur gratuit) au lieu de laisser un squelette muet.
+  // Au-delà de 20 s, on explique pourquoi l'attente se prolonge : une image
+  // détaillée prend légitimement une à deux minutes, ce n'est pas une panne.
   useEffect(() => {
     const pending = (busy || data.status === 'pending')
     if (!pending) { setSlowHint(false); return undefined }
-    const timer = setTimeout(() => setSlowHint(true), 15000)
+    const timer = setTimeout(() => setSlowHint(true), 20000)
     return () => clearTimeout(timer)
   }, [busy, data.status])
 
   useEffect(() => {
-    setDisplayUrl(data.url ?? null)
+    setRenewedUrl(null)
+    setUrlRetried(false)
     setImgLoaded(false)
     setImgError(false)
     setLocalError(null)
@@ -79,31 +87,43 @@ export default memo(function GeneratedImage({ data, onUpdate }) {
   // nouvelle génération. On ne remplace le contenu persisté qu'une fois la
   // nouvelle image prête (ou si l'échec laisse la place vide).
   const runGeneration = useCallback(
-    async (request) => {
+    async (request, { regenerate = false } = {}) => {
       if (busy) return
       setBusy(true)
       setLocalError(null)
       try {
-        const result = await generateImage(request)
+        const result = await generateImage(request, {
+          // Une régénération réutilise la demande d'origine : la génération a
+          // lieu et le budget plateforme est engagé, mais le quota de
+          // l'utilisateur n'est pas débité une seconde fois.
+          ...(regenerate && data.requestId ? { requestId: data.requestId, regenerate: true } : {}),
+        })
         if (!mounted.current) return
-        setDisplayUrl(result.url)
+        setRenewedUrl(null)
         setImgLoaded(false)
         setImgError(false)
-        onUpdate?.(imageFence({ status: 'ready', ...result, url: result.remoteUrl }))
+        onUpdate?.(
+          imageFence({
+            status: 'ready',
+            ...result,
+            url: result.remoteUrl,
+            requestId: result.requestId ?? data.requestId,
+          }),
+        )
       } catch (err) {
         if (!mounted.current) return
         const message = err?.message ?? 'La génération a échoué.'
         setLocalError(message)
         // Si une image valide est déjà affichée, on la conserve et l'erreur
         // reste locale (pas de perte du résultat précédent).
-        if (!displayUrl && !data.url) {
+        if (!sourceUrl) {
           onUpdate?.(imageFence({ status: 'error', ...request, message }))
         }
       } finally {
         if (mounted.current) setBusy(false)
       }
     },
-    [busy, onUpdate, displayUrl, data.url]
+    [busy, onUpdate, sourceUrl]
   )
 
   // Un bloc « pending » rechargé (fermeture pendant la génération) relance
@@ -116,23 +136,26 @@ export default memo(function GeneratedImage({ data, onUpdate }) {
   }, [data.status, data.seed])
 
   const regenerate = useCallback(() => {
-    runGeneration({ prompt: data.prompt, seed: nextSeed(), width: data.width, height: data.height, model: data.model })
+    runGeneration(
+      { prompt: data.prompt, seed: nextSeed(), width: data.width, height: data.height, model: data.model },
+      { regenerate: true },
+    )
   }, [data, runGeneration])
 
   const download = useCallback(async () => {
     try {
-      const res = await fetch(displayUrl ?? data.url)
+      const res = await fetch(sourceUrl)
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
-      a.download = `veyvro-image-${data.seed}.jpg`
+      a.download = `veyvro-image-${data.jobId ?? data.seed}.webp`
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 4000)
     } catch {
-      window.open(displayUrl ?? data.url, '_blank', 'noopener')
+      window.open(sourceUrl, '_blank', 'noopener')
     }
-  }, [displayUrl, data])
+  }, [sourceUrl, data])
 
   const status = data.status === 'pending' ? 'pending' : data.status
   const errorMessage = localError ?? data.message
@@ -146,9 +169,32 @@ export default memo(function GeneratedImage({ data, onUpdate }) {
         <figcaption className="sr-image-caption">
           <span className="sr-image-status">
             {slowHint
-              ? 'Génération en cours — le fournisseur limite le débit, nouvelle tentative automatique…'
+              ? 'Génération en cours — une image détaillée peut prendre jusqu\'à deux minutes…'
               : "Génération de l'image en cours…"}
           </span>
+          <span className="sr-image-prompt">« {data.prompt} »</span>
+        </figcaption>
+      </figure>
+    )
+  }
+
+  // Image produite par l'ancien système : le proxy qui la servait a été
+  // retiré, et la génération ne se rabat volontairement sur rien. On le dit
+  // clairement, et « Régénérer » reste actif.
+  if (legacy && !renewedUrl) {
+    return (
+      <figure className="sr-image is-error">
+        <div className="sr-image-errorbox" role="status">
+          <ImageIcon size={18} />
+          <div>
+            <strong>Image de l'ancien système</strong>
+            <p>Cette image provenait de la génération précédente et n'est plus disponible. Régénérez-la pour la retrouver.</p>
+          </div>
+          <button type="button" className="sr-image-action" onClick={regenerate} disabled={busy}>
+            <RefreshIcon size={14} /> {busy ? 'Génération…' : 'Régénérer'}
+          </button>
+        </div>
+        <figcaption className="sr-image-caption">
           <span className="sr-image-prompt">« {data.prompt} »</span>
         </figcaption>
       </figure>
@@ -164,7 +210,19 @@ export default memo(function GeneratedImage({ data, onUpdate }) {
             <strong>Image non générée</strong>
             <p>{errorMessage ?? 'Le service de génération est momentanément indisponible.'}</p>
           </div>
-          <button type="button" className="sr-image-action" onClick={() => runGeneration({ prompt: data.prompt, seed: data.seed, width: data.width, height: data.height, model: data.model })}>
+          <button
+            type="button"
+            className="sr-image-action"
+            onClick={() =>
+              // « Réessayer » après un échec est une reprise de la MÊME
+              // demande : le crédit a été rendu, il ne doit pas être débité
+              // deux fois pour une seule image obtenue.
+              runGeneration(
+                { prompt: data.prompt, seed: data.seed, width: data.width, height: data.height, model: data.model },
+                { regenerate: true },
+              )
+            }
+          >
             <RefreshIcon size={14} /> Réessayer
           </button>
         </div>
@@ -189,12 +247,22 @@ export default memo(function GeneratedImage({ data, onUpdate }) {
           </div>
         )}
         <img
-          src={displayUrl ?? data.url}
+          src={sourceUrl}
           alt={`Image générée : ${data.prompt}`}
           loading="lazy"
           className={imgLoaded ? 'is-loaded' : ''}
           onLoad={() => setImgLoaded(true)}
-          onError={() => setImgError(true)}
+          onError={() => {
+            // Un lien signé expire. On tente UNE fois de le renouveler via le
+            // serveur, qui vérifie la propriété puis re-signe — sans régénérer
+            // et donc sans dépense. Au-delà, l'image est réellement perdue.
+            if (!urlRetried && data.jobId) {
+              setUrlRetried(true)
+              setRenewedUrl(`/api/image-file?job=${data.jobId}&t=${Date.now()}`)
+              return
+            }
+            setImgError(true)
+          }}
         />
         <button type="button" className="sr-image-zoom" onClick={() => setLightbox(true)} aria-label="Agrandir l'image">
           <ZoomIcon size={16} />
@@ -216,7 +284,7 @@ export default memo(function GeneratedImage({ data, onUpdate }) {
           <AlertIcon size={13} /> {localError} — image précédente conservée.
         </div>
       )}
-      {lightbox && <Lightbox src={displayUrl ?? data.url} alt={`Image générée : ${data.prompt}`} onClose={() => setLightbox(false)} />}
+      {lightbox && <Lightbox src={sourceUrl} alt={`Image générée : ${data.prompt}`} onClose={() => setLightbox(false)} />}
     </figure>
   )
 })
