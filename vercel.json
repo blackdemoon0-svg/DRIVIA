@@ -9,24 +9,6 @@
     },
     "api/paddle-plan-change.ts": {
       "maxDuration": 30
-    },
-    "api/image.ts": {
-      "maxDuration": 15
-    },
-    "api/image-run.ts": {
-      "maxDuration": 60
-    },
-    "api/image-status.ts": {
-      "maxDuration": 10
-    },
-    "api/image-file.ts": {
-      "maxDuration": 10
-    },
-    "api/image-purge.ts": {
-      "maxDuration": 60
-    },
-    "api/image-readiness.ts": {
-      "maxDuration": 15
     }
   },
   "redirects": [
@@ -52,6 +34,10 @@
     }
   ],
   "rewrites": [
+    {
+      "source": "/img-gen/:path*",
+      "destination": "https://image.pollinations.ai/:path*"
+    },
     {
       "source": "/diagnostic-audio",
       "destination": "/index.html"
