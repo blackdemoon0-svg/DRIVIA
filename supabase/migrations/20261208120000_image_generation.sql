@@ -16,8 +16,6 @@
 -- un projet à la fois, après vérification de la référence du projet.
 -- =====================================================================
 
-begin;
-
 -- ---------------------------------------------------------------------
 -- 1. Tables
 -- ---------------------------------------------------------------------
@@ -677,36 +675,38 @@ on conflict (id) do update
 
 -- Aucune écriture directe par le navigateur : l'upload passe par le serveur,
 -- qui utilise la clé de service (elle ignore les politiques RLS).
+--
+-- ATTENTION À LA SÉMANTIQUE RLS. Les politiques d'un même rôle et d'une même
+-- commande se combinent en OU, et `PERMISSIVE` est la valeur par défaut :
+-- une politique permissive portant `with check (false)` n'ANNULE jamais la
+-- politique permissive d'un autre bucket. Écrire
+--   create policy "…" on storage.objects for insert to anon with check (false);
+-- ne protège donc rien, sinon contre un futur GRANT malheureux. La seule
+-- forme qui produise une vraie restriction est `as restrictive` : toutes les
+-- politiques restrictives applicables doivent alors être satisfaites.
+--
+-- La protection réelle du bucket est structurelle : les politiques existantes
+-- de `storage.objects` sont délimitées à `bucket_id = 'avatars'`. Les deux
+-- lignes restrictives ci-dessous rendent l'intention explicite et survivent à
+-- l'ajout ultérieur d'une politique avatars permissive élargie.
 drop policy if exists "generated_images_no_client_write" on storage.objects;
 create policy "generated_images_no_client_write"
   on storage.objects
+  as restrictive
   for insert
   to anon, authenticated
-  with check (false);
+  with check (bucket_id <> 'generated-images');
 
-drop policy if exists "generated_images_no_client_update" on storage.objects;
-create policy "generated_images_no_client_update"
+drop policy if exists "generated_images_no_client_read" on storage.objects;
+create policy "generated_images_no_client_read"
   on storage.objects
-  for update
-  to anon, authenticated
-  using (false);
-
-drop policy if exists "generated_images_no_client_delete" on storage.objects;
-create policy "generated_images_no_client_delete"
-  on storage.objects
-  for delete
-  to anon, authenticated
-  using (false);
-
--- Aucune lecture directe : seul un lien signé ouvre l'objet. Conséquence
--- assumée : le navigateur ne peut pas signer lui-même, c'est le serveur
--- qui le fait après avoir vérifié la propriété du chemin.
-drop policy if exists "generated_images_no_direct_read" on storage.objects;
-create policy "generated_images_no_direct_read"
-  on storage.objects
+  as restrictive
   for select
   to anon, authenticated
-  using (false);
+  using (bucket_id <> 'generated-images');
+
+-- Cette politique n'a pas d'effet sur le service role, qui outrepasse RLS :
+-- la purge du cron et la signature d'URL continuent de fonctionner.
 
 -- ---------------------------------------------------------------------
 -- 12. Droits : service role uniquement
@@ -736,4 +736,6 @@ begin
 end;
 $$;
 
-commit;
+-- Pas de `begin;`/`commit;` explicite : le CLI Supabase et l'éditeur SQL
+-- enveloppent déjà le script dans une transaction. Un `commit;` interne
+-- ferait échouer cet enveloppement (« no transaction in progress »).

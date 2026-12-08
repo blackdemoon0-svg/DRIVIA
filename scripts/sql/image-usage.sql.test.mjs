@@ -164,11 +164,19 @@ pass("la migration s'applique telle quelle (transaction complète)");
   assert.equal(bucket.public, false, "le bucket est privé");
   assert.equal(Number(bucket.file_size_limit), 5242880, "limite de 5 Mo");
 
+  // Deux politiques RESTRICTIVE suffisent : l'écriture et la lecture du bucket
+  // généré. Quatre politiques permissives à `(false)` seraient décoratives,
+  // puisque PostgreSQL combine les politiques permissives en OU.
   const policies = await q(
-    `select polcmd from pg_policy p join pg_class c on c.oid=p.polrelid where c.relname='objects'`,
+    `select polname, polpermissive
+       from pg_policy p join pg_class c on c.oid=p.polrelid
+      where c.relname='objects' and p.polname like 'generated_images%'`,
   );
-  assert.ok(policies.length >= 4, "les quatre politiques de refus existent");
-  pass("stockage : bucket privé, 5 Mo, écriture et lecture refusées au client");
+  assert.equal(policies.length, 2, "deux politiques pour le bucket généré");
+  for (const policy of policies) {
+    assert.equal(policy.polpermissive, false, `${policy.polname} est RESTRICTIVE`);
+  }
+  pass("stockage : bucket privé, 5 Mo, écriture et lecture réellement restreintes");
 }
 
 // ===========================================================================
@@ -473,6 +481,49 @@ pass("la migration s'applique telle quelle (transaction complète)");
   const job = (await q(`select cost_units from public.image_jobs where user_id=$1`, [R]))[0];
   assert.equal(Number(job.cost_units), 0, "le job ne porte aucune unité à rembourser");
   pass("régénération : budget plateforme engagé, quota utilisateur épargné, aucune unité à rembourser");
+}
+
+// ===========================================================================
+// 18. Stockage : la restriction doit être RESTRICTIVE, pas décorative
+// ===========================================================================
+// Forme nettoyée : sans commentaires `--` ni corps `$$…$$`, pour qu'un
+// commentaire explicatif ne puisse pas satisfaire ou casser une assertion.
+// ===========================================================================
+{
+  const clean = sql
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("--"))
+    .join("\n")
+    // Une seule passe : après remplacement, une seconde expression
+    // `\$\w*\$…` apparierait les `$$$$` consécutifs et avalait le code entre eux.
+    .replace(/\$\$[\s\S]*?\$\$/g, "$$$$");
+
+  // Les politiques RLS d'un même rôle et d'une même commande se combinent en
+  // OU. Une politique PERMISSIVE `with check (false)` n'annule donc jamais la
+  // politique permissive d'un autre bucket : elle ne protège rien. Le seul
+  // moyen d'exprimer « et pas ce bucket » est `as restrictive`.
+  const createStatements = clean
+    .split(/;\s*\n/)
+    .filter((s) => /create\s+policy/i.test(s) && /generated[-_]images|generated_images/i.test(s));
+
+  assert.ok(createStatements.length >= 2, "les politiques du bucket sont présentes");
+
+  for (const statement of createStatements) {
+    assert.ok(
+      /as\s+restrictive/i.test(statement),
+      "chaque politique du bucket généré est RESTRICTIVE, sinon elle est décorative",
+    );
+    assert.ok(
+      !/with\s+check\s*\(\s*false\s*\)/i.test(statement) && !/using\s*\(\s*false\s*\)/i.test(statement),
+      "une politique permissive ne doit pas prétendre refuser avec (false)",
+    );
+    assert.ok(
+      /bucket_id\s*<>\s*'generated-images'/i.test(statement),
+      "la restriction porte sur le bucket, pas sur un prédicat toujours faux",
+    );
+  }
+
+  pass("stockage : politiques RESTRICTIVE ciblant le bucket, pas de refus décoratif");
 }
 
 console.log(`\n${checks} vérifications SQL réussies.`);
