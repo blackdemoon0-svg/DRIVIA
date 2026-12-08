@@ -44,9 +44,30 @@ const { installFakeBrowser } = await import('./fake-browser.mjs')
 // 1. Le bundle construit contient bien l'application
 // ===========================================================================
 const html = readFileSync(new URL('../../dist/index.html', import.meta.url), 'utf8')
-const scriptMatch = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)
-assert.ok(scriptMatch, 'le bundle contient un script exécutable')
-const bundle = scriptMatch[1]
+
+// Le HTML doit rester PETIT : c'est lui qui s'affiche en premier. Quand tout le
+// JavaScript y était inliné, il pesait 3 Mo et le navigateur ne pouvait rien
+// peindre avant de l'avoir analysé — la page paraissait bloquée. Ce plafond
+// empêche un retour discret à ce comportement.
+assert.ok(
+  html.length < 200_000,
+  `le HTML déployé reste léger (${(html.length / 1024).toFixed(1)} Ko, plafond 195 Ko)`,
+)
+pass(`HTML déployé léger : ${(html.length / 1024).toFixed(1)} Ko`)
+
+// On localise le script d'entrée : inliné (ancien mode) ou externe (mode
+// découpé). Les deux sont acceptés, mais le code doit être complet.
+const inlineMatch = html.match(/<script[^>]*>([\s\S]*?)<\/script>/)
+let bundle
+if (inlineMatch && inlineMatch[1].trim().length > 1000) {
+  bundle = inlineMatch[1]
+} else {
+  const srcMatch = html.match(/<script[^>]+src="([^"]*\/assets\/[^"]+\.js)"/)
+  assert.ok(srcMatch, "le HTML référence le script d'entrée de l'application")
+  const rel = srcMatch[1].replace(/^\//, '')
+  bundle = readFileSync(new URL(`../../dist/${rel}`, import.meta.url), 'utf8')
+  pass(`script d'entrée lu : ${rel}`)
+}
 assert.ok(bundle.length > 100000, `le bundle est complet (${(bundle.length / 1024).toFixed(0)} Ko)`)
 pass(`bundle lu : ${(bundle.length / 1024).toFixed(0)} Ko`)
 
@@ -112,7 +133,8 @@ pass(`bundle lu : ${(bundle.length / 1024).toFixed(0)} Ko`)
 
   env.document.documentElement.innerHTML = '<head></head><body><div id="root"></div></body>'
 
-  const bundlePath = new URL('../../.boot-test-bundle.mjs', import.meta.url)
+  // Écrit dans dist/assets/ : le bundle découpé importe ses voisins en relatif.
+  const bundlePath = new URL('../../dist/assets/.boot-test-bundle.mjs', import.meta.url)
   writeFileSync(
     bundlePath,
     bundle.replace(/import\.meta\.env/g, '({})').replace(/import\.meta\./g, '({}).'),
@@ -180,7 +202,7 @@ pass(`bundle lu : ${(bundle.length / 1024).toFixed(0)} Ko`)
   globalThis.document = env.document
   env.document.documentElement.innerHTML = '<head></head><body><div id="root"></div></body>'
 
-  const bundlePath = new URL('../../.boot-test-shape.mjs', import.meta.url)
+  const bundlePath = new URL('../../dist/assets/.boot-test-shape.mjs', import.meta.url)
   writeFileSync(bundlePath, bundle.replace(/import\.meta\.env/g, '({})').replace(/import\.meta\./g, '({}).'))
   const silence = () => {}
   const vraiError = console.error
