@@ -1,0 +1,169 @@
+name: Vérifier la Preview
+
+# But : exécuter les vérifications contre la Preview Vercel de cette branche,
+# et publier le résultat en commentaire de la pull request. L'utilisateur n'a
+# rien à installer, rien à coller, et ne manipule aucun secret.
+#
+# ── Comment ça marche ──────────────────────────────────────────────────────
+#
+# 1. Vercel protège les Preview par « Vercel Authentication ». Pour autoriser
+#    un test automatisé, Vercel fournit une méthode officielle, disponible sur
+#    TOUS les plans y compris Hobby : « Protection Bypass for Automation ».
+#    https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection/protection-bypass-automation
+#
+# 2. Le jeton correspondant est stocké dans un secret du dépôt, créé une seule
+#    fois par le propriétaire : VERCEL_AUTOMATION_BYPASS_SECRET.
+#    Ce workflow ne l'affiche jamais et ne l'écrit nulle part.
+#
+# 3. Sans ce secret, le workflow ne fait rien et le dit : il n'essaie pas de
+#    contourner la protection par un autre moyen.
+#
+# ── Ce que le workflow ne fait jamais ──────────────────────────────────────
+#
+#   - aucun déploiement : il ne fait que lire la Preview existante ;
+#   - aucune écriture : les sondes sont des GET, plus des POST volontairement
+#     non authentifiés qui s'arrêtent en 401 ;
+#   - aucune génération d'image, aucun paiement : voir scripts/verify-preview.mjs ;
+#   - aucune modification de la Production : l'origine est vérifiée, et une
+#     origine de Production est refusée.
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview_url:
+        description: "URL de la Preview à vérifier (https://…vercel.app)"
+        required: true
+        type: string
+      supabase_token:
+        description: "Facultatif : jeton Supabase pour la preuve de query string"
+        required: false
+        type: string
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  verifier:
+    # Sur un commentaire, ne réagit qu'à la commande « /verifier-preview »,
+    # et seulement sur une pull request.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && contains(github.event.comment.body, '/verifier-preview'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Vérifier que le jeton de contournement existe
+        id: pret
+        env:
+          BYPASS: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: |
+          if [ -z "$BYPASS" ]; then
+            echo "::error::Le secret VERCEL_AUTOMATION_BYPASS_SECRET n'est pas configuré."
+            echo "configure=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configure=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Déterminer l'URL de la Preview
+        id: url
+        env:
+          ENTREE: ${{ inputs.preview_url }}
+          CORPS: ${{ github.event.comment.body }}
+        run: |
+          # Une URL fournie explicitement prime ; sinon on la cherche dans le
+          # commentaire ; sinon on refuse plutôt que de deviner.
+          URL="$ENTREE"
+          if [ -z "$URL" ]; then
+            URL=$(printf '%s' "$CORPS" | grep -oE 'https://[a-zA-Z0-9.-]+\.vercel\.app' | head -1)
+          fi
+          if [ -z "$URL" ]; then
+            echo "::error::Aucune URL de Preview fournie."
+            exit 1
+          fi
+          # Refus explicite de la Production.
+          case "$URL" in
+            *veyvro.dev*) echo "::error::Origine de PRODUCTION refusée : $URL"; exit 1 ;;
+          esac
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          echo "Preview visée : $URL"
+
+      - name: Exécuter les vérifications
+        if: steps.pret.outputs.configure == 'true'
+        id: verif
+        env:
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          VERIFY_SUPABASE_TOKEN: ${{ inputs.supabase_token }}
+        run: |
+          set +e
+          node scripts/verify-preview.mjs "${{ steps.url.outputs.url }}" --markdown rapport.md --json rapport.json
+          CODE=$?
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          # 0 = tout va bien ; 1 = échec de routage ; 3/4 = non testable.
+          # Aucun de ces codes ne doit masquer la publication du rapport.
+          exit 0
+
+      - name: Publier le rapport dans la pull request
+        if: steps.pret.outputs.configure == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NUMERO: ${{ github.event.issue.number || github.event.inputs.pr }}
+          CODE: ${{ steps.verif.outputs.code }}
+        run: |
+          # Sur un workflow_dispatch, on retrouve la PR depuis la branche.
+          if [ -z "$NUMERO" ]; then
+            NUMERO=$(gh pr list --head "${{ github.ref_name }}" --json number --jq '.[0].number')
+          fi
+          {
+            echo ""
+            echo "---"
+            cat rapport.md
+            echo ""
+            if [ "$CODE" = "0" ]; then
+              echo "**Résultat : aucune vérification en échec.**"
+            elif [ "$CODE" = "1" ]; then
+              echo "**Résultat : des vérifications sont en échec — ne pas fusionner.**"
+            else
+              echo "**Résultat : vérifications non exécutées (Preview injoignable ou protégée).**"
+            fi
+            echo ""
+            echo "<sub>Exécuté automatiquement par le workflow « Vérifier la Preview ». Aucun secret n'est affiché.</sub>"
+          } > commentaire.md
+          gh pr comment "$NUMERO" --body-file commentaire.md
+
+      - name: Expliquer si le secret manque
+        if: steps.pret.outputs.configure != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NUMERO=$(gh pr list --head "${{ github.ref_name }}" --json number --jq '.[0].number')
+
+          {
+            echo "## Vérification de la Preview — non exécutée"
+            echo ""
+            echo "Le secret \`VERCEL_AUTOMATION_BYPASS_SECRET\` n'est pas configuré sur ce dépôt."
+            echo ""
+            echo "Pour l'activer, une seule fois :"
+            echo ""
+            echo "1. Ouvrir le projet **drivia** dans Vercel → **Settings** → **Deployment Protection**"
+            echo "2. Section **Protection Bypass for Automation** → **Generate Secret**"
+            echo "3. Copier la valeur, puis l'enregistrer ici :"
+            echo "   **GitHub → Settings → Secrets and variables → Actions → New repository secret**"
+            echo "   Nom : \`VERCEL_AUTOMATION_BYPASS_SECRET\`"
+            echo ""
+            echo "Ensuite, relancer ce workflow. Aucune autre manipulation n'est nécessaire."
+            echo ""
+            echo "*Méthode officielle Vercel, disponible sur tous les plans. Ce secret ne permet"
+            echo "que de lire les déploiements de ce projet ; il ne donne aucun accès au compte.*"
+          } > message.md
+
+          gh pr comment "$NUMERO" --body-file message.md || true
