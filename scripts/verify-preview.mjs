@@ -374,7 +374,14 @@ section("0. Joignabilité et identité du déploiement");
     process.exit(4);
   }
 
-  record(probe.status, "origine joignable", "PASS", `première réponse : ${probe.status}`);
+  record(
+    probe.status,
+    "origine joignable",
+    probe.status >= 500 ? "FAIL" : "PASS",
+    probe.status >= 500
+      ? `le déploiement répond ${probe.status} : il est en erreur, rien ne peut être conclu`
+      : `première réponse : ${probe.status}`,
+  );
 }
 
 // ---------------------------------------------------------------------------
