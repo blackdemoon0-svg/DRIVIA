@@ -2630,9 +2630,17 @@ async function callProfiles({ method = "GET", token = null, body } = {}) {
   assert.ok(!/voiceMinutesPerDay|reserveVoiceQuota/.test(chatSource), "/api/chat ne touche pas au quota vocal");
   pass("chat : /api/chat n'importe rien du vocal (isolation totale)");
 
-  // Les routes d'abonnement Paddle sont intactes.
-  for (const file of ["paddle-webhook.ts", "paddle-plan-change.ts", "paddle-config.ts", "paddle-attribution.ts"]) {
-    const source = readFileSync(new URL(`../api/${file}`, import.meta.url), "utf8");
+  // Les routes d'abonnement Paddle sont intactes. Deux d'entre elles vivent
+  // désormais sous `server/paddle/routes/` : elles ne sont plus des fonctions
+  // serverless distinctes, mais leurs modules et leurs handlers sont inchangés.
+  const paddleRoutes = [
+    "api/paddle-webhook.ts",
+    "api/paddle-config.ts",
+    "server/paddle/routes/paddle-plan-change.ts",
+    "server/paddle/routes/paddle-attribution.ts",
+  ];
+  for (const file of paddleRoutes) {
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
     assert.match(source, /export default (async )?function handler/, `${file} garde son handler`);
     assert.ok(!/voice/i.test(source.replace(/invoice/gi, "")), `${file} ne contient aucune logique vocale`);
   }

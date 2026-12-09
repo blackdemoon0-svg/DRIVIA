@@ -10,10 +10,10 @@
  * appelée librement.
  */
 
-import { authorizeRequest, readAccessEnv } from "../server/access.js";
-import { readImageConfig } from "../server/image/config.js";
-import { read, JobsError } from "../server/image/jobs.js";
-import { signWithFallback } from "../server/image/storage.js";
+import { authorizeRequest, readAccessEnv } from "../../../server/access.js";
+import { readImageConfig } from "../../image/config.js";
+import { read, JobsError } from "../../image/jobs.js";
+import { signWithFallback } from "../../image/storage.js";
 
 type ApiRequest = {
   method?: string;

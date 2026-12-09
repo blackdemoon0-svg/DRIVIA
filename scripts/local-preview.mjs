@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import handler from "../api/chat.ts";
 import paddleConfigHandler from "../api/paddle-config.ts";
-import planChangeHandler from "../api/paddle-plan-change.ts";
+import planChangeHandler from "../server/paddle/routes/paddle-plan-change.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const distDir = path.resolve(__dirname, "..", "dist");

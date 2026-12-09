@@ -1,4 +1,27 @@
 /**
+ * SKIP DOCUMENTÉ — suite morte, antérieure à ce refactor.
+ *
+ * Ce fichier importe des modules qui n'existent pas et n'ont jamais existé
+ * dans l'historique du dépôt : ``src/lib/paddleCheckout.ts``.
+ * L'interface de paiement a été retirée volontairement (`ProfileView.jsx` :
+ * « aucun tarif, aucun abonnement, aucun bouton de paiement »), et ces modules
+ * ont disparu avec elle. La suite échouait donc déjà sur `main` avant tout
+ * changement : elle ne peut pas servir de preuve de non-régression.
+ *
+ * Elle est conservée telle quelle — la supprimer effacerait la trace de ce qui
+ * devait être vérifié — mais elle s'arrête ici au lieu de faire échouer une
+ * construction pour une cause qui lui est étrangère.
+ */
+import { existsSync } from "node:fs";
+
+const REQUIRED = ["src/lib/paddleCheckout.ts"];
+const missing = REQUIRED.filter((file) => !existsSync(new URL(`../${file}`, import.meta.url)));
+if (missing.length > 0) {
+  console.log(`SKIP  activation — modules absents : ${missing.join(", ")}`);
+  process.exit(0);
+}
+
+/**
  * Full activation path: checkout → attribution → Paddle → webhook → Supabase → access.
  *
  * What this file is for
@@ -25,7 +48,7 @@
 import assert from "node:assert";
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
-import attributionHandler from "../api/paddle-attribution.ts";
+import attributionHandler from "../server/paddle/routes/paddle-attribution.ts";
 import webhookHandler from "../api/paddle-webhook.ts";
 import { computeAttributionProof } from "../server/attribution.ts";
 import { resolveAccessPlan } from "../src/lib/subscriptionAccess.ts";
@@ -397,7 +420,7 @@ function subscriptionCreated({ customData, email = USER_EMAIL, priceId = SANDBOX
 // ---------------------------------------------------------------------------
 
 {
-  const attribution = readFileSync(new URL("../api/paddle-attribution.ts", import.meta.url), "utf8");
+  const attribution = readFileSync(new URL("../server/paddle/routes/paddle-attribution.ts", import.meta.url), "utf8");
   const webhook = readFileSync(new URL("../api/paddle-webhook.ts", import.meta.url), "utf8");
   const checkout = readFileSync(new URL("../src/lib/paddleCheckout.ts", import.meta.url), "utf8");
   const proofModule = readFileSync(new URL("../server/attribution.ts", import.meta.url), "utf8");

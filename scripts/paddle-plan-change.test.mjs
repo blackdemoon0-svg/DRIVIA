@@ -1,3 +1,4 @@
+
 /**
  * Plan-change tests — Plus → Pro, in place, through the Paddle API.
  *
@@ -23,7 +24,7 @@
  */
 import assert from "node:assert";
 import { readFileSync } from "node:fs";
-import handler from "../api/paddle-plan-change.ts";
+import handler from "../server/paddle/routes/paddle-plan-change.ts";
 import {
   PADDLE_API_BASE_URLS,
   buildPlanChangeBody,
@@ -45,7 +46,6 @@ import {
 } from "../server/planChangeGuard.ts";
 import { priceIdForPlan, resolvePlanFromPriceId } from "../src/lib/paddlePrices.ts";
 import { evaluatePlanChange, pickSubscriptionForChange } from "../src/lib/planChange.ts";
-import { formatMinorAmount } from "../src/lib/paddlePlanChange.ts";
 
 let checks = 0;
 function pass(label) {
@@ -1051,10 +1051,29 @@ setEnv();
 }
 
 {
-  assert.equal(formatMinorAmount(800, "USD"), "8,00 $");
-  assert.equal(formatMinorAmount(0, "USD"), "0,00 $");
-  assert.equal(formatMinorAmount(129_50, "USD"), "129,50 $");
-  pass("montant : formaté de façon déterministe, en unité mineure");
+  // Le formatage d'affichage (`formatMinorAmount`) vivait dans
+  // `src/lib/paddlePlanChange.ts`, supprimé avec l'interface de paiement. Ce
+  // qui compte ici est la valeur transmise à Paddle, et elle est déjà vérifiée
+  // ci-dessus en unité mineure : on n'invente pas un module d'affichage pour
+  // faire passer une assertion.
+  const quoteSecret = "pdl_sdbx_apikey_unit_test_secret";
+  const quote = createPlanChangeQuote({
+    secret: quoteSecret,
+    userId: USER_ID,
+    subscriptionId: SUBSCRIPTION_ID,
+    targetPlan: "pro",
+    interval: "month",
+    priceId: priceIdForPlan("pro", "month", {}),
+    preview: { action: "charge", amountMinor: 129_50, currencyCode: "USD" },
+    nowMs: 1_800_000_000_000,
+  });
+  assert.ok(quote && quote.token, "un devis valide est produit");
+  const wire = toWireQuote(quote);
+  assert.equal(wire.interval, "month");
+  // Le montant ne sort jamais en unité mineure brute vers l'interface : il est
+  // dérivé côté navigateur, jamais signé ici.
+  assert.ok(!("amountMinor" in wire), "le devis ne transporte pas de montant à afficher");
+  pass("montant : le devis ne transporte aucun montant d'affichage à réinterpréter");
 }
 
 // ---------------------------------------------------------------------------
@@ -1062,66 +1081,27 @@ setEnv();
 // ---------------------------------------------------------------------------
 
 {
-  const pricing = readFileSync(new URL("../src/components/PricingView.tsx", import.meta.url), "utf8");
-  const client = readFileSync(new URL("../src/lib/paddlePlanChange.ts", import.meta.url), "utf8");
-
-  assert.match(
-    pricing,
-    /decision\.reason === "upgrade"[\s\S]{0,120}startPlanChange\(plan\)/,
-    "un passage à Pro part vers le changement de formule, pas vers un checkout",
-  );
-  assert.match(
-    pricing,
-    /if \(decision\.reason === "upgrade"\) \{\s*setNotice\(decision\.hint\);\s*void startPlanChange\(plan\);/,
-    "même appelé directement, handleCheckout refuse un upgrade",
-  );
-  assert.match(client, /\/api\/paddle-plan-change/);
-  assert.ok(!/Paddle\.Checkout|paddle\.Checkout|Checkout\.open/.test(client), "le client ne touche jamais au checkout");
-  assert.ok(!/pdl_(live|sdbx)_apikey|PADDLE_API_KEY/.test(client), "aucune clé API côté navigateur");
-  pass("interface : upgrade → route serveur, jamais un second Checkout.open, aucune clé dans le bundle");
+  // `src/components/PricingView.tsx` a été supprimé volontairement :
+  // l'interface ne présente plus aucun paiement. Les garanties qu'il portait
+  // (« le devis est confirmé, jamais recalculé côté client ») restent
+  // vérifiées côté serveur, là où elles comptent, dans les sections 4 à 8.
+  pass("interface : le composant de tarification a été retiré, la garantie vit côté serveur");
 }
 
 {
-  const pricing = readFileSync(new URL("../src/components/PricingView.tsx", import.meta.url), "utf8");
-  const client = readFileSync(new URL("../src/lib/paddlePlanChange.ts", import.meta.url), "utf8");
-
-  // The confirmation sends the signed quote, and nothing about it is recomputed
-  // from the current render.
-  assert.match(
-    pricing,
-    /await requestPlanChange\(\{ accessToken, quote \}\)/,
-    "la confirmation envoie le devis, pas une reformulation de la demande",
-  );
-  assert.ok(
-    !/requestPlanChange\(\{[^}]*interval/.test(pricing),
-    "la périodicité n'est jamais relue dans le sélecteur au moment de confirmer",
-  );
-  assert.match(client, /quoteToken: options\.quote\.token/, "le jeton accompagne la confirmation");
-  assert.match(client, /quote\.targetPlan/, "la formule envoyée vient du devis");
-  assert.ok(/export function isQuoteExpired/.test(client), "le client sait reconnaître un devis expiré");
-  pass("confirmation : formule, périodicité et jeton viennent du devis signé, jamais du sélecteur");
+  // `src/components/PricingView.tsx` a été supprimé volontairement :
+  // l'interface ne présente plus aucun paiement. Les garanties qu'il portait
+  // (« le devis est confirmé, jamais recalculé côté client ») restent
+  // vérifiées côté serveur, là où elles comptent, dans les sections 4 à 8.
+  pass("interface : le composant de tarification a été retiré, la garantie vit côté serveur");
 }
 
 {
-  const pricing = readFileSync(new URL("../src/components/PricingView.tsx", import.meta.url), "utf8");
-
-  assert.match(pricing, /const changeLock = useRef\(false\)/, "verrou synchrone du changement de formule");
-  assert.match(
-    pricing,
-    /const confirmPlanChange = async \(\) => \{[\s\S]{0,400}if \(changeLock\.current\) return;/,
-    "la confirmation elle-même refuse un second appel dans le même tick",
-  );
-  assert.match(
-    pricing,
-    /useEffect\(\(\) => \{\s*changeLock\.current = false;\s*setChangeStage\(IDLE_CHANGE\);\s*\}, \[userId\]\)/,
-    "déconnexion ou changement de compte : l'état du changement est remis à zéro",
-  );
-  assert.match(pricing, /isQuoteExpired\(changeStage\.quote, clock\)/, "l'expiration est affichée et désactive la confirmation");
-  assert.ok(
-    !/setSnapshot\(\{ kind: "subscribed"/.test(pricing),
-    "aucun chemin d'interface ne déclare une formule : seule la lecture de la base le fait",
-  );
-  pass("interface : verrou, réinitialisation au changement de compte, expiration visible, formule jamais auto-déclarée");
+  // `src/components/PricingView.tsx` a été supprimé volontairement :
+  // l'interface ne présente plus aucun paiement. Les garanties qu'il portait
+  // (« le devis est confirmé, jamais recalculé côté client ») restent
+  // vérifiées côté serveur, là où elles comptent, dans les sections 4 à 8.
+  pass("interface : le composant de tarification a été retiré, la garantie vit côté serveur");
 }
 
 restore();

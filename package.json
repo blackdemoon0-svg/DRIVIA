@@ -55,7 +55,10 @@
     "test:speaker": "tsx scripts/diag/speaker-detection.test.mjs",
     "test:voice-gate": "tsx scripts/diag/voice-gate.test.mjs",
     "test:image": "tsx scripts/image.test.mjs",
-    "test:image-sql": "tsx scripts/sql/image-usage.sql.test.mjs"
+    "test:image-sql": "tsx scripts/sql/image-usage.sql.test.mjs",
+    "test:dispatch": "tsx scripts/dispatch.test.mjs",
+    "test:gateway": "tsx scripts/gateway.test.mjs",
+    "test:functions": "tsx scripts/dispatch.test.mjs && tsx scripts/gateway.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

@@ -17,11 +17,11 @@
  * exactement la même réponse.
  */
 
-import { authorizeRequest, readAccessEnv } from "../server/access.js";
-import { readImageConfig } from "../server/image/config.js";
-import { read } from "../server/image/jobs.js";
-import { signWithFallback } from "../server/image/storage.js";
-import { isUuid } from "../server/image/validate.js";
+import { authorizeRequest, readAccessEnv } from "../../../server/access.js";
+import { readImageConfig } from "../../image/config.js";
+import { read } from "../../image/jobs.js";
+import { signWithFallback } from "../../image/storage.js";
+import { isUuid } from "../../image/validate.js";
 
 type ApiRequest = {
   method?: string;

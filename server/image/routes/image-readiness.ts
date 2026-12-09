@@ -16,9 +16,9 @@
  * indépendantes.
  */
 
-import { readAccessEnv } from "../server/access.js";
-import { readImageConfig, presenceOnly, IMAGE_ENV_KEYS } from "../server/image/config.js";
-import { MODEL_DEFAULT, MODEL_DETAIL } from "../server/image/catalog.js";
+import { readAccessEnv } from "../../../server/access.js";
+import { readImageConfig, presenceOnly, IMAGE_ENV_KEYS } from "../../image/config.js";
+import { MODEL_DEFAULT, MODEL_DETAIL } from "../../image/catalog.js";
 
 type ApiRequest = { method?: string };
 type ApiResponse = {

@@ -2277,8 +2277,14 @@ function existingRow(overrides = {}) {
 // `paddle_customer_id`, corrigés au round précédent.
 const PERIOD_SUB_ID = "sub_01testsubscription000000";
 const PERIOD_CUSTOMER_ID = "ctm_01testcustomer000000000";
-const PERIOD_START = "2026-11-01T00:00:00Z";
-const PERIOD_END = "2026-12-01T00:00:00Z";
+// L'horloge est figée pour toute la suite (`Date.now` est remplacé par un stub
+// plus bas). Ces dates doivent donc rester dans le futur RELATIF à ce point
+// fixe et non dans le futur relatif à la date d'exécution : `toGrant` exige une
+// fin de période réellement future, et une date figée au 1er décembre 2026
+// finissait par devenir du passé, faisant échouer l'assertion « l'accès du
+// client payant est conservé » alors que le code était correct.
+const PERIOD_START = "2027-01-01T00:00:00Z";
+const PERIOD_END = "2027-02-01T00:00:00Z";
 
 function periodRow(overrides = {}) {
   return {
@@ -2311,17 +2317,17 @@ function periodRow(overrides = {}) {
     "sans période dans l'événement, la période stockée est conservée",
   );
   assert.deepEqual(
-    resolveBillingPeriod({ ends_at: "2027-02-01T00:00:00Z" }, periodRow()),
-    { start: PERIOD_START, end: "2027-02-01T00:00:00Z", source: "merged" },
+    resolveBillingPeriod({ ends_at: "2027-03-01T00:00:00Z" }, periodRow()),
+    { start: PERIOD_START, end: "2027-03-01T00:00:00Z", source: "merged" },
     "une fin de période nouvelle est appliquée, le début vient du stockage",
   );
   assert.deepEqual(
-    resolveBillingPeriod({ starts_at: "2027-06-01T00:00:00Z", ends_at: "2027-01-01T00:00:00Z" }, periodRow()),
-    { start: null, end: "2027-01-01T00:00:00Z", source: "merged" },
+    resolveBillingPeriod({ starts_at: "2027-06-01T00:00:00Z", ends_at: "2027-01-15T00:00:00Z" }, periodRow()),
+    { start: null, end: "2027-01-15T00:00:00Z", source: "merged" },
     "une paire incohérente garde la date de fin et abandonne le début (jamais l'inverse)",
   );
   assert.deepEqual(
-    resolveBillingPeriod({ starts_at: "2027-01-01T00:00:00Z" }, periodRow()),
+    resolveBillingPeriod({ starts_at: "2027-04-01T00:00:00Z" }, periodRow()),
     { start: null, end: PERIOD_END, source: "merged" },
     "un début postérieur à la fin stockée ne fabrique pas une période : la fin reste celle qui est connue",
   );
@@ -2331,8 +2337,8 @@ function periodRow(overrides = {}) {
     "ni événement ni stockage : rien à inventer",
   );
   assert.deepEqual(
-    resolveBillingPeriod({ starts_at: "pas une date", ends_at: "2027-01-01T00:00:00Z" }, periodRow()),
-    { start: PERIOD_START, end: "2027-01-01T00:00:00Z", source: "merged" },
+    resolveBillingPeriod({ starts_at: "pas une date", ends_at: "2027-01-15T00:00:00Z" }, periodRow()),
+    { start: PERIOD_START, end: "2027-01-15T00:00:00Z", source: "merged" },
     "une date illisible est ignorée, jamais écrite",
   );
   pass("période : paire de l'événement prioritaire, stockage conservé, cohérence préservée");
@@ -2387,14 +2393,14 @@ function periodRow(overrides = {}) {
       event_type: "subscription.updated",
       data: {
         status: "active",
-        current_billing_period: { starts_at: PERIOD_END, ends_at: "2027-01-01T00:00:00Z" },
+        current_billing_period: { starts_at: PERIOD_END, ends_at: "2027-03-01T00:00:00Z" },
       },
     }),
   );
   assert.equal(out.status, 200);
   const stored = findStoredSubscription(stub.store, PERIOD_SUB_ID);
   assert.equal(stored.current_period_started_at, PERIOD_END);
-  assert.equal(stored.current_period_ends_at, "2027-01-01T00:00:00Z");
+  assert.equal(stored.current_period_ends_at, "2027-03-01T00:00:00Z");
   stub.restore();
   pass("période complète fournie : elle remplace bien la précédente");
 }

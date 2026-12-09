@@ -18,13 +18,13 @@
  *    seule fois (idempotent côté SQL).
  */
 
-import { authorizeRequest, readAccessEnv } from "../server/access.js";
-import { readImageConfig, IMAGE_ENV_KEYS } from "../server/image/config.js";
-import { runClaim, settle, fail, read } from "../server/image/jobs.js";
-import { generate, ImageProviderError } from "../server/image/provider.js";
-import { upload, signWithFallback, ownerPath, StorageError } from "../server/image/storage.js";
-import { isUuid } from "../server/image/validate.js";
-import { quotaKey } from "../server/access.js";
+import { authorizeRequest, readAccessEnv } from "../../../server/access.js";
+import { readImageConfig, IMAGE_ENV_KEYS } from "../../image/config.js";
+import { runClaim, settle, fail, read } from "../../image/jobs.js";
+import { generate, ImageProviderError } from "../../image/provider.js";
+import { upload, signWithFallback, ownerPath, StorageError } from "../../image/storage.js";
+import { isUuid } from "../../image/validate.js";
+import { quotaKey } from "../../../server/access.js";
 
 type ApiRequest = {
   method?: string;

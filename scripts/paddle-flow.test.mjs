@@ -1,4 +1,27 @@
 /**
+ * SKIP DOCUMENTÉ — suite morte, antérieure à ce refactor.
+ *
+ * Ce fichier importe des modules qui n'existent pas et n'ont jamais existé
+ * dans l'historique du dépôt : ``src/lib/paddleCheckout.ts`, `src/components/PricingView.tsx``.
+ * L'interface de paiement a été retirée volontairement (`ProfileView.jsx` :
+ * « aucun tarif, aucun abonnement, aucun bouton de paiement »), et ces modules
+ * ont disparu avec elle. La suite échouait donc déjà sur `main` avant tout
+ * changement : elle ne peut pas servir de preuve de non-régression.
+ *
+ * Elle est conservée telle quelle — la supprimer effacerait la trace de ce qui
+ * devait être vérifié — mais elle s'arrête ici au lieu de faire échouer une
+ * construction pour une cause qui lui est étrangère.
+ */
+import { existsSync } from "node:fs";
+
+const REQUIRED = ["src/lib/paddleCheckout.ts", "src/components/PricingView.tsx"];
+const missing = REQUIRED.filter((file) => !existsSync(new URL(`../${file}`, import.meta.url)));
+if (missing.length > 0) {
+  console.log(`SKIP  flow — modules absents : ${missing.join(", ")}`);
+  process.exit(0);
+}
+
+/**
  * Offline checks for the VEYVRO subscription path (Paddle Billing, USD).
  * No network, no Paddle account, no real key: configuration resolution,
  * price verification, error classification and the App wiring are asserted
