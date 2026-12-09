@@ -84,7 +84,12 @@ paiement. Il ne fait que lire des réponses.
   process.exit(0);
 }
 
-const FLAGS_WITH_VALUE = new Set(["--job", "--json"]);
+// Toute option qui attend une valeur doit figurer ici, sinon son argument est
+// pris pour l'origine et l'option reste sans effet. `--markdown` manquait :
+// le rapport Markdown n'était donc jamais écrit, alors que le workflow le
+// lisait ensuite. Un fichier absent aurait fait échouer la publication du
+// commentaire, sans que la cause soit visible.
+const FLAGS_WITH_VALUE = new Set(["--job", "--json", "--markdown"]);
 
 // Les options qui prennent une valeur consomment l'argument suivant ; les
 // autres non. Sans cette distinction, `--job abc` ferait de « abc » une origine.
@@ -219,6 +224,14 @@ if (!cookies && has("--cookies-prompt") && process.stdin.isTTY) {
 let supabaseToken = process.env.VERIFY_SUPABASE_TOKEN?.trim() ?? null;
 registerSecret(process.env.VERIFY_SUPABASE_TOKEN);
 
+// Contournement officiel Vercel (« Protection Bypass for Automation »),
+// disponible sur tous les plans. Utilisé par le workflow GitHub Actions pour
+// que la vérification se fasse sans intervention humaine. Le secret n'est ni
+// affiché ni journalisé ; s'il est absent, on retombe sur la session
+// navigateur, qui reste la voie par défaut.
+const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET?.trim() ?? null;
+registerSecret(bypass);
+
 if (!supabaseToken && has("--token-prompt") && process.stdin.isTTY) {
   const typed = await promptHidden("Jeton Supabase (facultatif, saisie masquée) : ");
   if (typed) {
@@ -263,6 +276,7 @@ function record(status, name, verdict, detail) {
 async function call(path, { method = "GET", headers = {}, body, auth = false } = {}) {
   const init = { method, headers: { ...headers }, redirect: "manual" };
 
+  if (bypass) init.headers["x-vercel-protection-bypass"] = bypass;
   if (cookies) init.headers["cookie"] = cookies;
   if (auth && supabaseToken) init.headers["authorization"] = `Bearer ${supabaseToken}`;
   if (body !== undefined) {
@@ -312,7 +326,9 @@ function blocked(response) {
 // ---------------------------------------------------------------------------
 
 console.log(`\nOrigine : ${origin}`);
-console.log(`Session Vercel : ${cookies ? "fournie (non affichée)" : "absente"}`);
+console.log(
+  `Protection Vercel : ${bypass ? "contournement d'automatisation (secret non affiché)" : cookies ? "session fournie" : "aucune"}`,
+);
 console.log(`Jeton Supabase : ${supabaseToken ? "fourni" : "absent"}`);
 
 // ---------------------------------------------------------------------------
@@ -334,8 +350,9 @@ section("0. Joignabilité et identité du déploiement");
     console.error("\nLa Preview est protégée par Vercel Authentication.");
     console.error("Aucune route n'est atteignable sans session. Voir --help pour la fournir.");
     console.error("");
-    console.error("Rappel : ce script ne contourne pas la protection, il réutilise");
-    console.error("la session obtenue en se connectant normalement dans le navigateur.");
+    console.error("Deux voies autorisées, aucune n'est un contournement :");
+    console.error("  · en CI — fournir VERCEL_AUTOMATION_BYPASS_SECRET (méthode officielle Vercel) ;");
+    console.error("  · à la main — fournir la session du navigateur via --cookies-prompt.");
     process.exit(4);
   }
 
@@ -583,6 +600,44 @@ if (failures === 0 && untested === 0) {
   console.log("\nTout est vérifié, aucune régression. La Preview confirme le routage.");
 } else if (failures === 0) {
   console.log("\nAucun échec. Les points « non testés » demandent un jeton Supabase.");
+}
+
+const markdownPath = valueOf("--markdown");
+if (markdownPath) {
+  const abouties2 = checks - failures - untested;
+  const verdict =
+    failures === 0 && untested === 0
+      ? "TOUT EST VÉRIFIÉ — aucune régression"
+      : failures === 0
+        ? "Aucun échec — quelques points non testés"
+        : "ÉCHECS — le routage ne fonctionne pas";
+
+  const lignesMd = [];
+  lignesMd.push(`## Vérification de la Preview — ${verdict}`);
+  lignesMd.push("");
+  lignesMd.push(`| Origine | ${origin} |`);
+  lignesMd.push(`|---|---|`);
+  lignesMd.push(`| Vérifications | ${checks} |`);
+  lignesMd.push(`| Réussies | ${abouties2} |`);
+  lignesMd.push(`| En échec | ${failures} |`);
+  lignesMd.push(`| Non testées | ${untested} |`);
+  lignesMd.push("");
+
+  for (const sec of sections) {
+    lignesMd.push(`### ${sec.title}`);
+    lignesMd.push("");
+    lignesMd.push("| Résultat | Code | Vérification | Détail |");
+    lignesMd.push("|---|---|---|---|");
+    for (const row of sec.rows) {
+      const ico = row.verdict === "PASS" ? "✅" : row.verdict === "FAIL" ? "❌" : "⚠️";
+      const detail = String(row.detail).replace(/\|/g, "\\|").slice(0, 180);
+      lignesMd.push(`| ${ico} ${row.verdict} | ${row.status} | ${row.name} | ${detail} |`);
+    }
+    lignesMd.push("");
+  }
+
+  writeFileSync(markdownPath, lignesMd.join("\n"));
+  console.log(`\nRésumé Markdown écrit dans ${markdownPath} (sans aucun secret).`);
 }
 
 const jsonPath = valueOf("--json");
