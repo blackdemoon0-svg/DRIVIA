@@ -152,7 +152,7 @@ if (isLocalHost && !has("--local")) {
 // contournement au site public. Ces tests visent une Preview, jamais
 // `www.veyvro.dev`.
 if (/veyvro\.dev/i.test(origin)) {
-  console.error("Origine de PRODUCTION refusée : ces vérifications visent une Preview.");
+  console.error("Origine de PRODUCTION refusée : ces vérifications.visent une Preview.");
   process.exit(2);
 }
 if (!isLocalHost && !/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) {
@@ -621,6 +621,71 @@ section("2. Les deux routes Paddle");
 }
 
 // ---------------------------------------------------------------------------
+// Section 2 bis — Les 12 fonctions sont-elles déployées et vivantes ?
+// ---------------------------------------------------------------------------
+//
+// Une URL peut très bien répondre alors qu'une fonction a disparu du
+// déploiement : Vercel renvoie alors sa propre page 404, pas la nôtre. On
+// distingue donc trois issues, qui n'ont rien à voir entre elles :
+//
+//   - la fonction existe et refuse la méthode → 405 ou 401 : elle est LÀ ;
+//   - elle existe et n'accepte que la méthode prévue → 405 : elle est LÀ ;
+//   - elle n'existe pas → 404 SANS corps JSON de notre dispatcher.
+//
+// C'est la différence entre « le routage est cassé » et « la fonction manque »,
+// et la confondre ferait chercher au mauvais endroit.
+section("2 bis — Présence des 12 fonctions dans le déploiement");
+
+{
+  // Les routes déjà interrogées plus haut (image, paddle) sont rappelées ici
+  // pour la synthèse, mais on ne les rejoue pas : ce serait du bruit.
+  const dejaVues = new Set([
+    "/api/image-readiness", "/api/image-status", "/api/image-file",
+    "/api/image-run", "/api/image-purge", "/api/image",
+    "/api/paddle-attribution", "/api/paddle-plan-change",
+  ]);
+
+  // Les routes non encore interrogées. Chacune a une garde de méthode qui la
+  // rend inoffensive : `chat`, `voice-end`, `voice-heartbeat`, `voice-preview`
+  // et `voice-session` ne répondent qu'en POST, `paddle-webhook` aussi ;
+  // `paddle-config`, `supabase-config`, `voice-profiles` et `voice-readiness`
+  // ne répondent qu'en GET et ne modifient rien.
+  const autres = [
+    ["/api/chat", "GET", 405],
+    ["/api/voice-end", "GET", 405],
+    ["/api/voice-heartbeat", "GET", 405],
+    ["/api/voice-preview", "GET", 405],
+    ["/api/voice-session", "GET", 405],
+    ["/api/paddle-webhook", "GET", 405],
+    ["/api/paddle-config", "GET", 200],
+    ["/api/supabase-config", "GET", 200],
+    ["/api/voice-profiles", "GET", 401],
+    ["/api/voice-readiness", "GET", 200],
+  ];
+
+  for (const [chemin, methode, attendu] of autres) {
+    const r = await call(chemin, { method: methode });
+    if (blocked(r)) continue;
+    if (dejaVues.has(chemin)) continue;
+
+    // 404 avec notre enveloppe = la fonction répond, mais pas sur ce chemin.
+    const estNotre404 = r.status === 404 && r.json?.error === "unknown_route";
+    const presente = r.status === attendu || (attendu === 401 && (r.status === 401 || r.status === 403));
+
+    record(
+      r.status,
+      `${methode} ${chemin}`,
+      presente ? "PASS" : estNotre404 ? "FAIL" : "FAIL",
+      presente
+        ? `fonction présente, garde de méthode respectée (${attendu} attendu)`
+        : estNotre404
+          ? `notre dispatcher a répondu 404 : cette fonction ne reçoit pas ce chemin`
+          : `attendu ${attendu}, reçu ${r.status} — réponse : ${r.text.slice(0, 80)}`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Section 3 — Chat et voix : absence de régression
 // ---------------------------------------------------------------------------
 
@@ -664,7 +729,7 @@ if (has("--skip-chat")) {
 
 const abouties = checks - failures - untested;
 console.log("\n" + "─".repeat(64));
-console.log(`  ${checks} vérifications · ${abouties} réussies · ${failures} en échec · ${untested} non testées`);
+console.log(`  ${checks} vérifications.· ${abouties} réussies · ${failures} en échec · ${untested} non testées`);
 console.log("─".repeat(64));
 
 if (failures > 0) {
