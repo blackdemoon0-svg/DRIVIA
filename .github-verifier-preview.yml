@@ -69,8 +69,8 @@ env:
   # Pour mettre à jour les sondes : changer les deux valeurs ensemble, après
   # avoir relu le diff. Une seule des deux ne suffit jamais.
   ARTEFACT_CHEMIN: "scripts/verify-preview.mjs"
-  ARTEFACT_COMMIT: "a7e26e20dfa8725d98084037a70960e403bac557"
-  ARTEFACT_SHA256: "1de27aede5d31836e68a9c97a8e5c70b8253d1253b64089c37a0337e9a1c7321"
+  ARTEFACT_COMMIT: "ba27895aad5522889f82e00a1235283b8cddfbd5"
+  ARTEFACT_SHA256: "3793338a78b0fbfe1f046ec76fb13491db90507d9592afac98fee3f8a5e9ec04"
 
 jobs:
   # ===========================================================================
