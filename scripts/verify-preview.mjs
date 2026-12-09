@@ -514,8 +514,10 @@ section("1. Les six routes d'image");
 if (has("--skip-query")) {
   record(0, "GET /image-status", "NON TESTÉ", "ignoré sur demande (--skip-query)");
   record(0, "conservation de la query string", "NON TESTÉ",
-    "ignoré sur demande (--skip-query) : cette preuve exige un jeton Supabase, " +
-      "donc un second secret. Elle reste vérifiable à la main, sans CI.");
+    "NON TESTÉ PAR CHOIX : la route valide l'authentification AVANT de lire " +
+      "?job=, donc sans jeton elle répond 401 et il n'y a rien à conclure. " +
+      "Aucun second secret n'a été ajouté pour ce point. " +
+      "À vérifier à la main, une fois, avec une session connectée.");
 } else {
   // `auth: true` : c'est la seule sonde qui envoie le jeton Supabase, et elle
   // seule. Les autres routes n'en ont pas besoin et n'en reçoivent pas.
