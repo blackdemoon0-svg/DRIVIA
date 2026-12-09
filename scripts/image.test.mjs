@@ -189,12 +189,12 @@ const AUTH = { authorization: "Bearer aaa.bbb.ccc" };
 
 setEnv();
 
-const { default: imageRoute } = await import("../api/image.ts");
-const { default: runRoute } = await import("../api/image-run.ts");
-const { default: statusRoute } = await import("../api/image-status.ts");
-const { default: fileRoute } = await import("../api/image-file.ts");
-const { default: purgeRoute } = await import("../api/image-purge.ts");
-const { default: readinessRoute } = await import("../api/image-readiness.ts");
+const { default: imageRoute } = await import("../server/image/routes/image.ts");
+const { default: runRoute } = await import("../server/image/routes/image-run.ts");
+const { default: statusRoute } = await import("../server/image/routes/image-status.ts");
+const { default: fileRoute } = await import("../server/image/routes/image-file.ts");
+const { default: purgeRoute } = await import("../server/image/routes/image-purge.ts");
+const { default: readinessRoute } = await import("../server/image/routes/image-readiness.ts");
 
 const JOB = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 

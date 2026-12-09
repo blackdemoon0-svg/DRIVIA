@@ -23,15 +23,15 @@
  * n'est pas invoqué.
  */
 
-import { readAccessEnv } from "../server/access.js";
-import { readImageConfig } from "../server/image/config.js";
+import { readAccessEnv } from "../../../server/access.js";
+import { readImageConfig } from "../../image/config.js";
 import {
   purgeCandidates,
   markPurged,
   reapStale,
   recordPurgeRun,
-} from "../server/image/jobs.js";
-import { remove, StorageError } from "../server/image/storage.js";
+} from "../../image/jobs.js";
+import { remove, StorageError } from "../../image/storage.js";
 
 type ApiRequest = {
   method?: string;

@@ -16,18 +16,18 @@
  * qu'une panne d'images ne se propage pas au reste du produit.
  */
 
-import { authorizeRequest, readAccessEnv } from "../server/access.js";
-import { readImageConfig, presenceOnly, IMAGE_ENV_KEYS } from "../server/image/config.js";
-import { claim, JobsError } from "../server/image/jobs.js";
-import { allowanceFor, mayUseDetailModel } from "../server/image/limits.js";
+import { authorizeRequest, readAccessEnv } from "../../../server/access.js";
+import { readImageConfig, presenceOnly, IMAGE_ENV_KEYS } from "../../image/config.js";
+import { claim, JobsError } from "../../image/jobs.js";
+import { allowanceFor, mayUseDetailModel } from "../../image/limits.js";
 import {
   QUALITY_UNITS,
   QUALITY_USD,
   resolveModel,
   resolveSize,
   clampQuality,
-} from "../server/image/catalog.js";
-import { validateRequest, requestIdFrom, isRegeneration, ValidationError } from "../server/image/validate.js";
+} from "../../image/catalog.js";
+import { validateRequest, requestIdFrom, isRegeneration, ValidationError } from "../../image/validate.js";
 
 type ApiRequest = {
   method?: string;

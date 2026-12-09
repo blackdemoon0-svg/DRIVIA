@@ -7,7 +7,7 @@
  */
 import crypto from "node:crypto";
 import assert from "node:assert";
-import handler from "../api/paddle-attribution.ts";
+import handler from "../server/paddle/routes/paddle-attribution.ts";
 import { computeAttributionProof, verifyAttributionProof } from "../server/attribution";
 
 let checks = 0;

@@ -17,8 +17,8 @@
  * - the API key never appears in a response, a log line or an error message.
  */
 
-import { readBearerToken } from "../server/access.js";
-import { handlePlanChangeRequest, readPlanChangeBody } from "../server/planChange.js";
+import { readBearerToken } from "../../../server/access.js";
+import { handlePlanChangeRequest, readPlanChangeBody } from "../../../server/planChange.js";
 
 type ApiRequest = {
   method?: string;

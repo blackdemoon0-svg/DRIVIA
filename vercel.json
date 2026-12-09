@@ -7,26 +7,11 @@
     "api/chat.ts": {
       "maxDuration": 60
     },
-    "api/paddle-plan-change.ts": {
+    "api/paddle.ts": {
       "maxDuration": 30
     },
-    "api/image.ts": {
-      "maxDuration": 15
-    },
-    "api/image-run.ts": {
+    "api/image-gw.ts": {
       "maxDuration": 300
-    },
-    "api/image-status.ts": {
-      "maxDuration": 10
-    },
-    "api/image-file.ts": {
-      "maxDuration": 10
-    },
-    "api/image-purge.ts": {
-      "maxDuration": 300
-    },
-    "api/image-readiness.ts": {
-      "maxDuration": 15
     }
   },
   "redirects": [
@@ -89,6 +74,30 @@
     {
       "path": "/api/image-purge",
       "schedule": "0 4 * * *"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/api/(?<action>image-readiness|image-status|image-file|image-purge|image-run|image)$",
+      "dest": "/api/image-gw",
+      "transforms": [
+        {
+          "type": "request.path",
+          "op": "set",
+          "args": "/api/$action"
+        }
+      ]
+    },
+    {
+      "src": "/api/(?<action>paddle-attribution|paddle-plan-change)$",
+      "dest": "/api/paddle",
+      "transforms": [
+        {
+          "type": "request.path",
+          "op": "set",
+          "args": "/api/$action"
+        }
+      ]
     }
   ]
 }
