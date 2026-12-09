@@ -72,8 +72,12 @@ Options
   --job <uuid>               Remplit le paramètre ?job= par un UUID réel,
                              pour une requête authentifiée si un jeton est fourni
   --json <fichier>           Écrit le rapport dans un fichier JSON
+  --expect-sha <sha>         Échoue si le déploiement testé ne sert pas ce commit
+                             exact. C'est ce qui prouve qu'on teste la Preview de
+                             CETTE pull request, et pas un autre déploiement.
   --skip-voice               Ignore /api/voice-readiness
   --skip-chat                Ignore /api/chat
+  --skip-query               Ignore les deux preuves qui exigent un jeton Supabase
   --local                    Autorise une origine locale (auto-test uniquement)
 
 La session Vercel peut aussi être fournie par la variable
@@ -90,7 +94,7 @@ paiement. Il ne fait que lire des réponses.
 // le rapport Markdown n'était donc jamais écrit, alors que le workflow le
 // lisait ensuite. Un fichier absent aurait fait échouer la publication du
 // commentaire, sans que la cause soit visible.
-const FLAGS_WITH_VALUE = new Set(["--job", "--json", "--markdown"]);
+const FLAGS_WITH_VALUE = new Set(["--job", "--json", "--markdown", "--expect-sha"]);
 
 // Les options qui prennent une valeur consomment l'argument suivant ; les
 // autres non. Sans cette distinction, `--job abc` ferait de « abc » une origine.
@@ -139,6 +143,20 @@ if (!origin || (!/^https:\/\//.test(origin) && !isLocalHost)) {
 }
 if (isLocalHost && !has("--local")) {
   console.error("Origine locale : ajoutez --local pour un auto-test.");
+  process.exit(2);
+}
+
+// ---------------------------------------------------------------------------
+// Commit attendu — la seule preuve que l'on teste le bon déploiement
+// ---------------------------------------------------------------------------
+// Sans cette valeur, le script se contente de LIRE le commit que le
+// déploiement annonce. Il ne le compare à rien : n'importe quelle Preview
+// passerait pour « la bonne ». `--expect-sha` transforme cette lecture en
+// vérification : le commit servi doit être exactement celui qu'on attend, et
+// une réponse qui ne l'annonce pas est un ÉCHEC, pas une information.
+const expectSha = (valueOf("--expect-sha") ?? "").trim().toLowerCase();
+if (expectSha && !/^[0-9a-f]{7,40}$/.test(expectSha)) {
+  console.error("--expect-sha doit être un SHA de commit (7 à 40 caractères hexadécimaux).");
   process.exit(2);
 }
 
@@ -408,7 +426,27 @@ section("1. Les six routes d'image");
         );
       }
       if (r.json.deployment?.commit) {
-        record(200, "commit déployé", "PASS", r.json.deployment.commit);
+        // Comparaison EXACTE quand la CI fournit le SHA attendu. Le
+        // diagnostic ne renvoie que 7 caractères : on compare donc sur cette
+        // longueur, et le préfixe doit correspondre. Une Preview d'un autre
+        // commit est un échec, jamais une simple remarque.
+        if (expectSha) {
+          const servi = String(r.json.deployment.commit).toLowerCase();
+          const attendu = expectSha.slice(0, servi.length);
+          record(
+            200,
+            "commit déployé = commit de la PR",
+            servi === attendu ? "PASS" : "FAIL",
+            servi === attendu
+              ? `${servi} — le déploiement testé sert bien ce commit`
+              : `le déploiement sert ${servi}, la PR est à ${attendu}. Ce n'est pas la bonne Preview.`,
+          );
+        } else {
+          record(200, "commit déployé", "PASS", `${r.json.deployment.commit} (non comparé : --expect-sha absent)`);
+        }
+      } else if (expectSha) {
+        record(200, "commit déployé = commit de la PR", "FAIL",
+          "le déploiement n'annonce aucun commit : impossible de prouver que c'est la bonne Preview.");
       }
       // Aucune valeur de secret ne doit figurer dans ce diagnostic.
       const serialized = JSON.stringify(r.json);
@@ -455,7 +493,16 @@ section("1. Les six routes d'image");
 }
 
 // 1.e — image-status : la route répond, et la query est ce qui la distingue.
-{
+// En CI, cette preuve exige un SECOND secret (VERIFY_SUPABASE_TOKEN). Le
+// workflow la désactive par `--skip-query` : un secret qui n'existe pas ne
+// peut pas fuir, et un « non testé » honnête vaut mieux qu'une dépendance
+// supplémentaire exposée à un job qui exécute du réseau.
+if (has("--skip-query")) {
+  record(0, "GET /image-status", "NON TESTÉ", "ignoré sur demande (--skip-query)");
+  record(0, "conservation de la query string", "NON TESTÉ",
+    "ignoré sur demande (--skip-query) : cette preuve exige un jeton Supabase, " +
+      "donc un second secret. Elle reste vérifiable à la main, sans CI.");
+} else {
   // `auth: true` : c'est la seule sonde qui envoie le jeton Supabase, et elle
   // seule. Les autres routes n'en ont pas besoin et n'en reçoivent pas.
   const r = await call("/api/image-status", { auth: true });
