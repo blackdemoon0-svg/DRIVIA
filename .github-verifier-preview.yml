@@ -194,6 +194,9 @@ jobs:
     steps:
       - name: Télécharger l'artefact épinglé et vérifier son empreinte
         env:
+          # Le jeton ne sert QU'À lire ce fichier : `contents: read` est la
+          # seule permission du job.
+          GH_TOKEN: ${{ github.token }}
           DEPOT: ${{ github.repository }}
           CHEMIN: ${{ env.ARTEFACT_CHEMIN }}
           COMMIT: ${{ env.ARTEFACT_COMMIT }}
@@ -203,11 +206,13 @@ jobs:
           mkdir -p artefact
           CIBLE="artefact/verify-preview.mjs"
 
-          # Le fichier est lu à un commit précis, par son contenu brut — pas
-          # depuis l'espace de travail, qui n'existe pas ici.
-          curl -fsSL --retry 3 --max-time 30 \
-            "https://raw.githubusercontent.com/${DEPOT}/${COMMIT}/${CHEMIN}" \
-            -o "$CIBLE"
+          # Le fichier est lu à un commit PRÉCIS, par l'API GitHub, jamais
+          # depuis l'espace de travail — qui n'existe pas ici, faute de
+          # checkout. L'API est préférée à un CDN : elle répond de la même
+          # façon sur un dépôt public ou privé, et elle est authentifiée, donc
+          # sujette à quota mais pas à un cache intermédiaire.
+          gh api "repos/${DEPOT}/contents/${CHEMIN}?ref=${COMMIT}" \
+            -H "Accept: application/vnd.github.raw" > "$CIBLE"
 
           OBTENU=$(sha256sum "$CIBLE" | cut -d' ' -f1)
           echo "Empreinte attendue : ${ATTENDU}"

@@ -253,4 +253,26 @@ const actif = brut
   pass(`les ${uses.length} actions tierces sont épinglées par SHA complet`);
 }
 
+// ---------------------------------------------------------------------------
+// 10. L'empreinte épinglée correspond au script réellement versionné
+// ---------------------------------------------------------------------------
+// Sans cette vérification, on pourrait modifier `scripts/verify-preview.mjs`,
+// oublier de réépingler, et le workflow exécuterait silencieusement une
+// ancienne version — ou, pire, l'épinglage deviendrait un chiffre décoratif.
+{
+  const { createHash } = await import("node:crypto");
+  const script = readFileSync(new URL("scripts/verify-preview.mjs", ROOT));
+  const reel = createHash("sha256").update(script).digest("hex");
+  const epinglee = /ARTEFACT_SHA256:\s*"([0-9a-f]{64})"/.exec(actif)?.[1];
+
+  assert.ok(epinglee, "une empreinte épinglée doit être déclarée");
+  assert.strictEqual(
+    epinglee,
+    reel,
+    `l'empreinte épinglée (${epinglee}) ne correspond plus à scripts/verify-preview.mjs (${reel}). ` +
+      "Réépinglez le commit ET l'empreinte ensemble, après avoir relu le diff.",
+  );
+  pass("l'empreinte épinglée correspond au script versionné : pas de dérive silencieuse");
+}
+
 console.log(`\n${checks} vérifications d'isolation réussies.`);
