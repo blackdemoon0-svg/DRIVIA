@@ -107,7 +107,10 @@ jobs:
 
           # 1. Le commit de tête de la branche, lu chez GitHub (pas dans un
           #    texte fourni par un utilisateur).
-          SHA=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}" "refs/heads/${BRANCHE}" | cut -f1)
+          # Le SHA est lu dans l'API GitHub, pas par `git ls-remote` : cela
+          # fonctionne à l'identique que le dépôt soit public ou privé, et
+          # cela n'exige aucune configuration git sur le runner.
+          SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCHE}" --jq '.object.sha')
           if [ -z "$SHA" ]; then
             echo "::error::Branche introuvable : ${BRANCHE}"
             exit 1

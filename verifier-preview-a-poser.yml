@@ -1,0 +1,229 @@
+name: Vérifier la Preview
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      branche:
+        description: "Branche dont on vérifie la Preview"
+        required: false
+        default: "arena/6a5a0c22-drivia"
+
+permissions:
+  contents: read
+
+env:
+  ARTEFACT_CHEMIN: "scripts/verify-preview.mjs"
+  ARTEFACT_COMMIT: "97ef16fc86fcd1b57e2c031cf10b205fbd57fead"
+  ARTEFACT_SHA256: "69c447e8a6f1aba3d3eec7f8176df10cb374097de2caf028cbc48ce3fcd87d04"
+
+jobs:
+  collecte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: read
+      pull-requests: read
+    secrets: {}
+    outputs:
+      url: ${{ steps.deploiement.outputs.url }}
+      sha: ${{ steps.deploiement.outputs.sha }}
+      pr: ${{ steps.deploiement.outputs.pr }}
+      branche: ${{ steps.deploiement.outputs.branche }}
+    steps:
+      - name: Résoudre la branche et son déploiement Vercel exact
+        id: deploiement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCHE: ${{ inputs.branche || 'arena/6a5a0c22-drivia' }}
+        run: |
+          set -euo pipefail
+
+          SHA=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCHE}" --jq '.object.sha')
+          if [ -z "$SHA" ]; then
+            echo "::error::Branche introuvable : ${BRANCHE}"
+            exit 1
+          fi
+          echo "Branche : ${BRANCHE} @ ${SHA}"
+
+          PR=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?head=${GITHUB_REPOSITORY%%/*}:${BRANCHE}&state=open" \
+            --jq '.[0].number // empty')
+          if [ -z "$PR" ]; then
+            echo "::error::Aucune pull request ouverte pour ${BRANCHE}."
+            exit 1
+          fi
+          echo "Pull request : #${PR}"
+
+          URL=""
+          for essai in 1 2 3 4 5 6 7 8 9 10; do
+            URL=$(gh api "repos/${GITHUB_REPOSITORY}/deployments?sha=${SHA}&per_page=30" \
+              --jq '.[] | select(.environment == "Preview – drivia") | .id' 2>/dev/null \
+              | while read -r ID; do
+                  gh api "repos/${GITHUB_REPOSITORY}/deployments/${ID}/statuses" \
+                    --jq '.[0] | select(.state == "success") | .environment_url' 2>/dev/null
+                done | grep -E '^https://[a-zA-Z0-9.-]+\.vercel\.app/?$' | head -1 || true)
+            if [ -n "$URL" ]; then break; fi
+            echo "Déploiement pas encore publié pour ${SHA} (essai ${essai}/10)…"
+            sleep 15
+          done
+
+          if [ -z "$URL" ]; then
+            echo "::error::Aucun déploiement Preview pour ${SHA}."
+            exit 1
+          fi
+          URL="${URL%/}"
+
+          if printf '%s' "$URL" | grep -qi 'veyvro\.dev'; then
+            echo "::error::Origine de PRODUCTION refusée."
+            exit 1
+          fi
+          if ! printf '%s' "$URL" | grep -qE '^https://drivia-[a-z0-9-]+\.vercel\.app$'; then
+            echo "::error::URL inattendue : ${URL}"
+            exit 1
+          fi
+
+          echo "url=${URL}"     >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}"     >> "$GITHUB_OUTPUT"
+          echo "pr=${PR}"       >> "$GITHUB_OUTPUT"
+          echo "branche=${BRANCHE}" >> "$GITHUB_OUTPUT"
+          echo "Preview : ${URL} (commit ${SHA})"
+
+  tests:
+    needs: collecte
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    secrets:
+      contournement: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+    steps:
+      - name: Télécharger l'artefact épinglé et vérifier son empreinte
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPOT: ${{ github.repository }}
+          CHEMIN: ${{ env.ARTEFACT_CHEMIN }}
+          COMMIT: ${{ env.ARTEFACT_COMMIT }}
+          ATTENDU: ${{ env.ARTEFACT_SHA256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p artefact
+          CIBLE="artefact/verify-preview.mjs"
+
+          gh api "repos/${DEPOT}/contents/${CHEMIN}?ref=${COMMIT}" \
+            -H "Accept: application/vnd.github.raw" > "$CIBLE"
+
+          OBTENU=$(sha256sum "$CIBLE" | cut -d' ' -f1)
+          echo "Empreinte attendue : ${ATTENDU}"
+          echo "Empreinte obtenue : ${OBTENU}"
+          if [ "$OBTENU" != "$ATTENDU" ]; then
+            echo "::error::L'artefact ne correspond pas à l'empreinte épinglée. Rien n'est exécuté."
+            exit 1
+          fi
+          echo "Empreinte conforme."
+
+      - name: Exécuter les vérifications contre la Preview
+        env:
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.contournement }}
+          URL_CIBLE: ${{ needs.collecte.outputs.url }}
+          SHA_ATTENDU: ${{ needs.collecte.outputs.sha }}
+        run: |
+          set +e
+          node artefact/verify-preview.mjs "$URL_CIBLE" \
+            --markdown rapport.md \
+            --json rapport.json \
+            --expect-sha "$SHA_ATTENDU" \
+            --skip-query
+          CODE=$?
+          set -e
+          printf '%s' "$CODE" > code.txt
+          exit 0
+
+      - name: Traduire le résultat en clair
+        run: |
+          set -euo pipefail
+          CODE=$(cat code.txt 2>/dev/null || echo "")
+          {
+            echo ""
+            echo "---"
+            if [ -f rapport.md ]; then cat rapport.md; else echo "Aucun rapport produit."; fi
+            echo ""
+            case "${CODE:-}" in
+              0) echo "**Résultat : aucune vérification en échec.**" ;;
+              1) echo "**Résultat : des vérifications sont en échec — ne pas fusionner.**" ;;
+              3) echo "**Résultat : Preview injoignable — rien n'a été testé.**" ;;
+              4) echo "**Résultat : Preview protégée — le jeton de contournement est absent ou invalide.**" ;;
+              *) echo "**Résultat : vérifications non exécutées.**" ;;
+            esac
+            echo ""
+            echo "<sub>Exécuté par « Vérifier la Preview » sur le déploiement de la branche, commit épinglé. Aucun secret n'est affiché. Ce workflow ne fusionne ni ne déploie jamais.</sub>"
+          } > commentaire.md
+
+      - name: Vérifier qu'aucun secret n'a fuité dans les fichiers produits
+        env:
+          CONTOURNEMENT: ${{ secrets.contournement }}
+        run: |
+          set -euo pipefail
+          fuite=0
+          for f in rapport.md rapport.json commentaire.md; do
+            if [ -f "$f" ] && [ -n "${CONTOURNEMENT:-}" ] && grep -qF -- "$CONTOURNEMENT" "$f"; then
+              echo "::error::Le jeton apparaît dans ${f}. Publication annulée."
+              fuite=1
+            fi
+          done
+          if [ "$fuite" -ne 0 ]; then
+            echo "Révoquez le secret dans Vercel, puis régénérez-le."
+            exit 1
+          fi
+          echo "Aucun secret dans les fichiers produits."
+
+      - name: Transmettre le rapport au job de publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rapport-preview
+          path: |
+            commentaire.md
+            rapport.md
+            rapport.json
+          retention-days: 7
+
+  publication:
+    needs: [collecte, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: {}
+    steps:
+      - name: Récupérer le rapport contrôlé
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rapport-preview
+
+      - name: Publier le rapport dans la pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.collecte.outputs.pr }}
+          BRANCHE: ${{ needs.collecte.outputs.branche }}
+          URL_TESTEE: ${{ needs.collecte.outputs.url }}
+        run: |
+          set -euo pipefail
+
+          if [ ! -s commentaire.md ]; then
+            echo "::error::Artefact absent ou vide : rien n'est publié."
+            exit 1
+          fi
+
+          if grep -qEi 'x-vercel-protection-bypass|vercel_automation_bypass|sk-[a-z0-9_-]{16,}|eyJ[a-z0-9_-]{20,}' commentaire.md; then
+            echo "::error::Le rapport contient une chaîne d'allure sensible. Publication refusée."
+            exit 1
+          fi
+
+          {
+            echo ""
+            echo "<sub>Branche : \`${BRANCHE}\` · déploiement : ${URL_TESTEE}</sub>"
+          } >> commentaire.md
+
+          gh pr comment "$PR" --body-file commentaire.md
