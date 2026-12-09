@@ -146,6 +146,20 @@ if (isLocalHost && !has("--local")) {
   process.exit(2);
 }
 
+// Refus de la Production, ici aussi. Le workflow le vérifie déjà, mais une
+// seconde barrière dans le script garantit qu'un lancement manuel — ou un
+// appel depuis un autre outil — ne puisse pas envoyer le jeton de
+// contournement au site public. Ces tests visent une Preview, jamais
+// `www.veyvro.dev`.
+if (/veyvro\.dev/i.test(origin)) {
+  console.error("Origine de PRODUCTION refusée : ces vérifications visent une Preview.");
+  process.exit(2);
+}
+if (!isLocalHost && !/^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) {
+  console.error("Hôte inattendu : attendu un déploiement *.vercel.app de ce projet.");
+  process.exit(2);
+}
+
 // ---------------------------------------------------------------------------
 // Commit attendu — la seule preuve que l'on teste le bon déploiement
 // ---------------------------------------------------------------------------

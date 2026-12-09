@@ -58,11 +58,12 @@
     "test:image-sql": "tsx scripts/sql/image-usage.sql.test.mjs",
     "test:dispatch": "tsx scripts/dispatch.test.mjs",
     "test:gateway": "tsx scripts/gateway.test.mjs",
-    "test:functions": "tsx scripts/dispatch.test.mjs && tsx scripts/route-capture.test.mjs && tsx scripts/gateway.test.mjs",
+    "test:functions": "tsx scripts/dispatch.test.mjs && tsx scripts/route-capture.test.mjs && tsx scripts/gateway.test.mjs && node scripts/workflow-audit.test.mjs",
     "test:capture": "tsx scripts/route-capture.test.mjs",
     "verify:preview": "node scripts/verify-preview.mjs",
     "probe:snippet": "node scripts/make-probe-snippet.mjs",
-    "test:probe": "tsx scripts/preview-probe.test.mjs"
+    "test:probe": "tsx scripts/preview-probe.test.mjs",
+    "test:workflow": "node scripts/workflow-audit.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

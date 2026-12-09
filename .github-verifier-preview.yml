@@ -1,259 +1,277 @@
 name: Vérifier la Preview
 
-# Exécute les vérifications contre la Preview Vercel et publie le résultat en
-# commentaire de la pull request.
+# =============================================================================
+# POURQUOI CE FICHIER DOIT VIVRE SUR `main`
+# =============================================================================
 #
-# ── Ce que ce workflow ne fait JAMAIS ──────────────────────────────────────
+# La documentation GitHub est explicite : l'événement `pull_request` exécute
+# « the workflow file from the merge commit of the pull request ». Un fichier
+# posé sur la branche de la pull request serait donc du code que la pull
+# request contrôle — et si ce code porte le secret, la pull request peut le
+# lire. Écrire le workflow dans la PR ne peut pas être sûr, par construction.
 #
-#   - il ne déploie rien : aucune commande Vercel n'y figure ;
-#   - il ne fusionne rien : aucune commande de fusion n'y figure ;
-#   - il ne modifie aucun fichier du dépôt (permissions : contents read) ;
-#   - il ne génère aucune image et ne déclenche aucun paiement : les sondes
-#     sont décrites dans scripts/verify-preview.mjs, section par section ;
-#   - il n'envoie jamais le jeton de contournement à une autre origine que
-#     celle du projet, et jamais à la Production.
+# `pull_request_target`, lui, exécute le fichier « from the base repository's
+# default branch ». Seul le YAML devient immuable. C'est nécessaire, mais pas
+# suffisant : la faille classique consiste à faire un `checkout` de la branche
+# de la PR puis à exécuter un script du dépôt. Ce workflow ne fait NI l'un NI
+# l'autre — voir le bloc « La règle d'or » plus bas.
 #
-# ── Le secret ──────────────────────────────────────────────────────────────
+# D'où ce fichier, et d'où le fait qu'il n'a d'effet qu'une fois sur `main`.
 #
-# Le dépôt est PUBLIC : les journaux d'exécution sont lisibles par n'importe
-# qui. Un secret affiché une seule fois serait compromis définitivement.
-# D'où trois précautions :
+# =============================================================================
+# DÉCLENCHEURS : aucun événement venant d'une pull request
+# =============================================================================
 #
-#   1. le secret n'est jamais `echo`é, jamais `set -x`, jamais passé en
-#      argument de ligne de commande visible (seulement par l'environnement) ;
-#   2. une étape dédiée vérifie, avant publication, qu'il n'apparaît dans aucun
-#      fichier produit — et échoue sans l'afficher s'il y apparaît ;
-#   3. le workflow ne peut être déclenché que par le propriétaire du dépôt.
+# Volontairement, AUCUN événement de PR ne déclenche ce workflow :
+#   - pas de `issue_comment` : un commentaire ne peut rien lancer, quel qu'en
+#     soit l'auteur ;
+#   - pas de `pull_request` : il exécuterait le YAML de la PR (voir plus haut) ;
+#   - pas de `pull_request_target` : inutile ici, et c'est le vecteur de la
+#     faille « pwn request » ; on ne l'ouvre pas.
 #
-# Sans ce secret, le workflow ne tente aucun autre contournement : il explique
-# comment le créer, en trois étapes.
+# Il ne reste que deux événements que seule une personne ayant le droit
+# d'écrire sur ce dépôt peut produire :
+#   - `push` sur `main`  → se déclenche seul au moment de la fusion ;
+#   - `workflow_dispatch` → le bouton « Run workflow », pour relancer à la main.
+#
+# Conséquence directe : le vecteur « n'importe qui commente et déclenche le
+# secret » n'existe pas. Il n'y a même pas de chemin de code pour l'atteindre.
 
 on:
-  # `pull_request` est le SEUL déclencheur qui exécute le fichier de workflow
-  # tel qu'il se trouve sur la branche de la pull request.
-  #
-  # Les autres — `workflow_dispatch`, `issue_comment`, `workflow_run`,
-  # `schedule` — exigent que le fichier existe déjà sur la branche PAR DÉFAUT.
-  # Notre branche n'est pas `main` : ces déclencheurs n'auraient jamais rien
-  # lancé. Vérifié dans la documentation GitHub (« This event will only trigger
-  # a workflow run if the workflow file exists on the default branch »).
-  #
-  # Bénéfice secondaire : sur `pull_request`, les secrets ne sont pas transmis
-  # aux PR venues d'un fork — la protection est native, pas seulement la nôtre.
-  pull_request:
-    types: [opened, synchronize, reopened]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      branche:
+        description: "Branche dont on vérifie la Preview"
+        required: false
+        default: "arena/6a5a0c22-drivia"
 
+# Aucune permission d'écriture sur le code : ce workflow ne peut ni modifier un
+# fichier, ni fusionner, ni déployer. `pull-requests: write` ne sert qu'à
+# publier un commentaire de rapport.
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
+
+env:
+  # ---------------------------------------------------------------------------
+  # L'artefact épinglé : la SEULE version du script de sondes qui s'exécutera
+  # ---------------------------------------------------------------------------
+  #
+  # `ARTEFACT_COMMIT` dit d'où vient le fichier ; `ARTEFACT_SHA256` dit que ce
+  # qui est arrivé est exactement ce qui a été relu. Les deux sont vérifiés, et
+  # le script n'est lancé que si l'empreinte correspond.
+  #
+  # Pourquoi épingler plutôt que lire le fichier du dépôt : parce qu'un fichier
+  # lu depuis l'espace de travail viendrait de la branche vérifiée, donc du
+  # code que la pull request peut réécrire. Épinglé, il ne le peut pas.
+  #
+  # Pour mettre à jour les sondes : changer les deux valeurs ensemble, après
+  # avoir relu le diff. Une seule des deux ne suffit jamais.
+  ARTEFACT_CHEMIN: "scripts/verify-preview.mjs"
+  ARTEFACT_COMMIT: "a7e26e20dfa8725d98084037a70960e403bac557"
+  ARTEFACT_SHA256: "1de27aede5d31836e68a9c97a8e5c70b8253d1253b64089c37a0337e9a1c7321"
 
 jobs:
-  verifier:
-    # Aucun commentaire ne déclenche ce workflow : le vecteur « n'importe qui
-    # commente » disparaît avec le déclencheur `issue_comment`. Ne reste que
-    # `pull_request`, sur une PR de CE dépôt — et GitHub ne transmet déjà pas
-    # les secrets aux PR venues d'un fork.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+  # ===========================================================================
+  # JOB 1 — collecte : des métadonnées, aucun secret, aucun code du dépôt
+  # ===========================================================================
+  #
+  # Ce job ne reçoit AUCUN secret : ni contournement, ni jeton Supabase. Il ne
+  # télécharge rien et n'exécute aucun script du dépôt. Il lit l'API GitHub et
+  # écrit deux valeurs dans un fichier.
+  #
+  # `secrets:` est déclaré explicitement et VIDE : l'absence est une décision
+  # écrite, pas un oubli. Il n'y a aucun `secrets: inherit` dans ce fichier.
+  collecte:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: read
+      pull-requests: read
+    secrets: {}
+    outputs:
+      url: ${{ steps.deploiement.outputs.url }}
+      sha: ${{ steps.deploiement.outputs.sha }}
+      pr: ${{ steps.deploiement.outputs.pr }}
+      branche: ${{ steps.deploiement.outputs.branche }}
     steps:
-      # ---------------------------------------------------------------------
-      # 1. Identifier la cible AVANT tout code du dépôt
-      # ---------------------------------------------------------------------
-      # Sur un commentaire, le contexte n'est PAS la branche de la PR : c'est
-      # la branche par défaut. Il faut donc résoudre explicitement la branche
-      # de la PR, et refuser une PR venue d'un fork — son code ne doit jamais
-      # s'exécuter avec accès au secret.
-      - name: Confirmer que la PR vient bien de ce dépôt
-        id: cible
+      - name: Résoudre la branche et son déploiement Vercel exact
+        id: deploiement
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEPOT_SOURCE: ${{ github.event.pull_request.head.repo.full_name }}
-          NUMERO: ${{ github.event.pull_request.number }}
-          BRANCHE_SOURCE: ${{ github.event.pull_request.head.ref }}
+          GH_TOKEN: ${{ github.token }}
+          BRANCHE: ${{ inputs.branche || 'arena/6a5a0c22-drivia' }}
         run: |
           set -euo pipefail
-          # Double barrière : la condition du job, puis ce contrôle explicite.
-          # Une PR venue d'un fork ne doit jamais atteindre le secret.
-          if [ "$DEPOT_SOURCE" != "$GITHUB_REPOSITORY" ]; then
-            echo "::error::PR issue d'un fork ($DEPOT_SOURCE). Exécution refusée."
+
+          # 1. Le commit de tête de la branche, lu chez GitHub (pas dans un
+          #    texte fourni par un utilisateur).
+          SHA=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}" "refs/heads/${BRANCHE}" | cut -f1)
+          if [ -z "$SHA" ]; then
+            echo "::error::Branche introuvable : ${BRANCHE}"
             exit 1
           fi
-          # La branche doit être la nôtre : ce workflow ne teste que la Preview
-          # de la branche de cette pull request.
-          echo "pr=$NUMERO" >> "$GITHUB_OUTPUT"
-          echo "ref=$BRANCHE_SOURCE" >> "$GITHUB_OUTPUT"
-          echo "Cible : PR #$NUMERO, branche $BRANCHE_SOURCE"
+          echo "Branche : ${BRANCHE} @ ${SHA}"
 
-      - name: Récupérer le dépôt sur la branche de la pull request
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ steps.cible.outputs.ref }}
-          persist-credentials: false
-
-      - name: Installer Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      # ---------------------------------------------------------------------
-      # 2. Vérifier la présence du secret, sans jamais l'afficher
-      # ---------------------------------------------------------------------
-      - name: Vérifier que le jeton de contournement existe
-        id: pret
-        env:
-          BYPASS: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-        run: |
-          if [ -z "${BYPASS:-}" ]; then
-            echo "configure=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "configure=true" >> "$GITHUB_OUTPUT"
+          # 2. Le numéro de la PR, pour pouvoir publier le rapport.
+          PR=$(gh api "repos/${GITHUB_REPOSITORY}/pulls?head=${GITHUB_REPOSITORY%%/*}:${BRANCHE}&state=open" \
+            --jq '.[0].number // empty')
+          if [ -z "$PR" ]; then
+            echo "::error::Aucune pull request ouverte pour ${BRANCHE}."
+            exit 1
           fi
+          echo "Pull request : #${PR}"
 
-      # ---------------------------------------------------------------------
-      # 3. Valider l'URL : uniquement ce projet, jamais la Production
-      # ---------------------------------------------------------------------
-      # L'URL peut venir d'une entrée manuelle ou d'un commentaire. Les deux
-      # passent par le MÊME contrôle, sans exception :
-      #
-      #   - schéma https, hôte se terminant par « .vercel.app » ;
-      #   - hôte commençant par « drivia- », préfixe de CE projet chez Vercel.
-      #     C'est ce qui empêche d'envoyer le jeton à un déploiement tiers,
-      #     même si quelqu'un parvenait à déclencher le workflow ;
-      #   - aucun « veyvro.dev » nulle part : la Production est exclue.
-      #
-      # La valeur est ensuite transmise par l'ENVIRONNEMENT, jamais interpolée
-      # dans le script : une URL ne peut donc pas injecter de commande.
-      - name: Calculer l'URL exacte du déploiement de cette branche
-        id: url
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BRANCHE: ${{ steps.cible.outputs.ref }}
-          SHA_TETE: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-
-          # L'URL n'est PAS construite à partir d'un motif, et elle n'est PAS
-          # reprise d'un texte libre. Elle est LUE dans l'API GitHub, dans le
-          # déploiement que Vercel a lui-même déclaré pour cette branche.
+          # 3. L'URL du déploiement, lue dans l'API GitHub : Vercel y publie un
+          #    déploiement par Preview, dont le statut porte `environment_url`.
+          #    C'est la source de vérité — pas un motif de nom d'hôte.
           #
-          # Vercel crée un déploiement GitHub par Preview, dont le statut porte
-          # `environment_url`. C'est la source de vérité : elle désigne le
-          # déploiement de CETTE branche, à CE commit.
+          #    Le champ `ref` de l'API contient le SHA du commit, PAS le nom de
+          #    la branche : filtrer sur le nom ne renvoie jamais rien.
           URL=""
           for essai in 1 2 3 4 5 6 7 8 9 10; do
-            # Filtre sur le SHA de la pull request. Attention : le champ `ref`
-            # de l'API deployments contient le SHA, PAS le nom de la branche —
-            # filtrer sur le nom de branche ne renvoie rien.
-            #
-            # On ne retient que le projet `drivia` (pas `drivia-web`), et parmi
-            # ses déploiements celui dont le statut est `success` : un
-            # déploiement en échec n'a pas d'URL à tester.
-            URL=$(gh api "repos/${GITHUB_REPOSITORY}/deployments?sha=${SHA_TETE}&per_page=30" \
+            URL=$(gh api "repos/${GITHUB_REPOSITORY}/deployments?sha=${SHA}&per_page=30" \
               --jq '.[] | select(.environment == "Preview – drivia") | .id' 2>/dev/null \
               | while read -r ID; do
                   gh api "repos/${GITHUB_REPOSITORY}/deployments/${ID}/statuses" \
                     --jq '.[0] | select(.state == "success") | .environment_url' 2>/dev/null
                 done | grep -E '^https://[a-zA-Z0-9.-]+\.vercel\.app/?$' | head -1 || true)
             if [ -n "$URL" ]; then break; fi
-            echo "Déploiement Preview pas encore publié pour $SHA_TETE (essai $essai/10)…"
+            echo "Déploiement pas encore publié pour ${SHA} (essai ${essai}/10)…"
             sleep 15
           done
 
           if [ -z "$URL" ]; then
-            echo "::error::Aucun déploiement Preview trouvé pour la branche $BRANCHE."
-            echo "::error::Vercel n'a peut-être pas encore publié son déploiement."
+            echo "::error::Aucun déploiement Preview pour ${SHA}."
             exit 1
           fi
-
           URL="${URL%/}"
 
-          # Contrôle de sûreté : la Production est exclue, sans exception.
+          # 4. Refus de la Production, ici aussi. Redondant avec le script
+          #    épinglé, et volontairement : deux barrières valent mieux qu'une
+          #    quand l'une des deux est dans du code qu'on télécharge.
           if printf '%s' "$URL" | grep -qi 'veyvro\.dev'; then
             echo "::error::Origine de PRODUCTION refusée."
             exit 1
           fi
-
           if ! printf '%s' "$URL" | grep -qE '^https://drivia-[a-z0-9-]+\.vercel\.app$'; then
-            echo "::error::URL inattendue : $URL"
+            echo "::error::URL inattendue : ${URL}"
             exit 1
           fi
 
-          # Traçabilité : on note de quelle branche et de quel commit vient ce
-          # déploiement, pour que le rapport dise exactement ce qui a été testé.
-          echo "url=$URL" >> "$GITHUB_OUTPUT"
-          echo "sha=$SHA_TETE" >> "$GITHUB_OUTPUT"
-          echo "Preview de la branche $BRANCHE : $URL"
-          echo "Commit de la PR : $SHA_TETE"
+          echo "url=${URL}"     >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}"     >> "$GITHUB_OUTPUT"
+          echo "pr=${PR}"       >> "$GITHUB_OUTPUT"
+          echo "branche=${BRANCHE}" >> "$GITHUB_OUTPUT"
+          echo "Preview : ${URL} (commit ${SHA})"
 
-      # ---------------------------------------------------------------------
-      # 4. Exécuter les vérifications
-      # ---------------------------------------------------------------------
-      # `set +e` volontaire : un code de sortie non nul signifie « vérification
-      # en échec », pas « le workflow est cassé ». Le rapport doit être publié
-      # dans tous les cas. L'URL passe par l'environnement, pas par la commande.
-      - name: Exécuter les vérifications
-        if: steps.pret.outputs.configure == 'true'
-        id: verif
+  # ===========================================================================
+  # JOB 2 — tests : le seul job qui porte le secret
+  # ===========================================================================
+  #
+  # LA RÈGLE D'OR, qui rend ce job sûr :
+  #
+  #   1. aucun `actions/checkout` — donc aucun code du dépôt dans l'espace de
+  #      travail, ni de la branche vérifiée, ni même de `main` ;
+  #   2. un seul script exécuté, et il vient d'un commit épinglé, vérifié par
+  #      empreinte SHA-256 avant d'être lancé ;
+  #   3. aucun `${{ }}` dans le `run:` — les valeurs arrivent par `env:`.
+  #
+  # Autrement dit, la seule chose que la branche vérifiée puisse influencer est
+  # la réponse HTTP de son propre déploiement. Elle ne peut pas fournir de code.
+  #
+  # `secrets:` est déclaré explicitement : un seul secret, celui du
+  # contournement. Pas de `VERIFY_SUPABASE_TOKEN`, pas de `secrets: inherit`.
+  tests:
+    needs: collecte
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    secrets:
+      contournement: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+    steps:
+      - name: Télécharger l'artefact épinglé et vérifier son empreinte
         env:
-          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-          VERIFY_SUPABASE_TOKEN: ${{ secrets.VERIFY_SUPABASE_TOKEN }}
-          URL_CIBLE: ${{ steps.url.outputs.url }}
-        run: |
-          set +e
-          node scripts/verify-preview.mjs "$URL_CIBLE" --markdown rapport.md --json rapport.json
-          echo "code=$?" >> "$GITHUB_OUTPUT"
-
-      # ---------------------------------------------------------------------
-      # 5. Construire le commentaire SANS le publier
-      # ---------------------------------------------------------------------
-      # Publier puis vérifier serait trop tard : un commentaire de PR sur un
-      # dépôt public est lisible immédiatement, et un secret publié une seule
-      # seconde est un secret compromis. On construit donc d'abord, on contrôle
-      # ensuite, on publie en dernier.
-      - name: Construire le commentaire
-        if: steps.pret.outputs.configure == 'true'
-        env:
-          CODE: ${{ steps.verif.outputs.code }}
+          DEPOT: ${{ github.repository }}
+          CHEMIN: ${{ env.ARTEFACT_CHEMIN }}
+          COMMIT: ${{ env.ARTEFACT_COMMIT }}
+          ATTENDU: ${{ env.ARTEFACT_SHA256 }}
         run: |
           set -euo pipefail
+          mkdir -p artefact
+          CIBLE="artefact/verify-preview.mjs"
+
+          # Le fichier est lu à un commit précis, par son contenu brut — pas
+          # depuis l'espace de travail, qui n'existe pas ici.
+          curl -fsSL --retry 3 --max-time 30 \
+            "https://raw.githubusercontent.com/${DEPOT}/${COMMIT}/${CHEMIN}" \
+            -o "$CIBLE"
+
+          OBTENU=$(sha256sum "$CIBLE" | cut -d' ' -f1)
+          echo "Empreinte attendue : ${ATTENDU}"
+          echo "Empreinte obtenue : ${OBTENU}"
+          if [ "$OBTENU" != "$ATTENDU" ]; then
+            echo "::error::L'artefact ne correspond pas à l'empreinte épinglée. Rien n'est exécuté."
+            exit 1
+          fi
+          echo "Empreinte conforme."
+
+      - name: Exécuter les vérifications contre la Preview
+        env:
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.contournement }}
+          URL_CIBLE: ${{ needs.collecte.outputs.url }}
+          SHA_ATTENDU: ${{ needs.collecte.outputs.sha }}
+        run: |
+          set +e
+          node artefact/verify-preview.mjs "$URL_CIBLE" \
+            --markdown rapport.md \
+            --json rapport.json \
+            --expect-sha "$SHA_ATTENDU" \
+            --skip-query
+          CODE=$?
+          set -e
+          printf '%s' "$CODE" > code.txt
+          # Un code non nul veut dire « des vérifications en échec », pas
+          # « le workflow est cassé » : on n'échoue pas ici, on publie.
+          exit 0
+
+      - name: Traduire le résultat en clair
+        run: |
+          set -euo pipefail
+          # Le code de sortie est lu dans un FICHIER, pas dans une sortie
+          # d'étape : les sondes peuvent avoir échoué, et une étape qui échoue
+          # ne transmet pas ses sorties. Le fichier, lui, est toujours là.
+          CODE=$(cat code.txt 2>/dev/null || echo "")
           {
             echo ""
             echo "---"
-            cat rapport.md
+            if [ -f rapport.md ]; then cat rapport.md; else echo "Aucun rapport produit."; fi
             echo ""
-            if [ "${CODE:-}" = "0" ]; then
-              echo "**Résultat : aucune vérification en échec.**"
-            elif [ "${CODE:-}" = "1" ]; then
-              echo "**Résultat : des vérifications sont en échec — ne pas fusionner.**"
-            elif [ "${CODE:-}" = "3" ]; then
-              echo "**Résultat : Preview injoignable — rien n'a été testé.**"
-            elif [ "${CODE:-}" = "4" ]; then
-              echo "**Résultat : Preview protégée — le jeton de contournement est absent ou invalide.**"
-            else
-              echo "**Résultat : vérifications non exécutées.**"
-            fi
+            case "${CODE:-}" in
+              0) echo "**Résultat : aucune vérification en échec.**" ;;
+              1) echo "**Résultat : des vérifications sont en échec — ne pas fusionner.**" ;;
+              3) echo "**Résultat : Preview injoignable — rien n'a été testé.**" ;;
+              4) echo "**Résultat : Preview protégée — le jeton de contournement est absent ou invalide.**" ;;
+              *) echo "**Résultat : vérifications non exécutées.**" ;;
+            esac
             echo ""
-            echo "<sub>Exécuté automatiquement par le workflow « Vérifier la Preview », sur la branche de cette PR. Aucun secret n'est affiché. Ce workflow ne fusionne jamais une pull request.</sub>"
+            echo "<sub>Exécuté par « Vérifier la Preview » sur le déploiement de la branche, commit épinglé. Aucun secret n'est affiché. Ce workflow ne fusionne ni ne déploie jamais.</sub>"
           } > commentaire.md
 
-      # ---------------------------------------------------------------------
-      # 6. Garde-fou : le secret ne doit apparaître dans aucun fichier produit
-      # ---------------------------------------------------------------------
-      # Le dépôt étant public, ce contrôle est indispensable : un commentaire
-      # de PR est public. Si le secret s'y trouvait, il faudrait le révoquer.
-      # L'étape échoue SANS afficher le secret — elle dit seulement où il est.
-      - name: Vérifier qu'aucun secret n'a fuité
-        if: steps.pret.outputs.configure == 'true'
+      - name: Vérifier qu'aucun secret n'a fuité dans les fichiers produits
         env:
-          BYPASS: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          CONTOURNEMENT: ${{ secrets.contournement }}
         run: |
           set -euo pipefail
+          # Publier puis vérifier serait trop tard : un commentaire de PR sur
+          # un dépôt public est lisible immédiatement. On contrôle donc AVANT
+          # de transmettre quoi que ce soit au job de publication.
           fuite=0
           for f in rapport.md rapport.json commentaire.md; do
-            if [ -f "$f" ] && [ -n "${BYPASS:-}" ] && grep -qF -- "$BYPASS" "$f"; then
-              echo "::error::Le jeton de contournement apparaît dans $f. Publication annulée."
+            if [ -f "$f" ] && [ -n "${CONTOURNEMENT:-}" ] && grep -qF -- "$CONTOURNEMENT" "$f"; then
+              echo "::error::Le jeton apparaît dans ${f}. Publication annulée."
               fuite=1
             fi
           done
@@ -261,45 +279,84 @@ jobs:
             echo "Révoquez le secret dans Vercel, puis régénérez-le."
             exit 1
           fi
-          echo "Aucun secret dans les rapports."
+          echo "Aucun secret dans les fichiers produits."
 
-      # ---------------------------------------------------------------------
-      # 6. Publier le rapport — et rien d'autre
-      # ---------------------------------------------------------------------
+      - name: Transmettre le rapport au job de publication
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rapport-preview
+          path: |
+            commentaire.md
+            rapport.md
+            rapport.json
+          # Trois fichiers texte, déjà contrôlés : rien d'autre ne sort de ce
+          # job, et surtout pas l'environnement.
+          retention-days: 7
+
+  # ===========================================================================
+  # JOB 3 — publication : écrire un commentaire, et rien d'autre
+  # ===========================================================================
+  #
+  # Ce job n'a AUCUN secret. Il ne possède même pas la valeur qu'il est censé
+  # contrôler : il ne pourrait pas la fuiter. Ce qu'il télécharge est un
+  # artefact produit par le job 2, et il en vérifie la forme avant de publier.
+  #
+  # `secrets: {}` explicite : ici, l'absence de secret est le point.
+  publication:
+    needs: [collecte, tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    secrets: {}
+    steps:
+      - name: Récupérer le rapport contrôlé
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rapport-preview
+
       - name: Publier le rapport dans la pull request
-        if: steps.pret.outputs.configure == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ steps.cible.outputs.pr }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.collecte.outputs.pr }}
+          BRANCHE: ${{ needs.collecte.outputs.branche }}
+          URL_TESTEE: ${{ needs.collecte.outputs.url }}
         run: |
           set -euo pipefail
+
+          if [ ! -s commentaire.md ]; then
+            echo "::error::Artefact absent ou vide : rien n'est publié."
+            exit 1
+          fi
+
+          # Contrôle de forme, sans connaître le secret : on refuse de publier
+          # tout ce qui ressemble à un jeton, à une clé, ou à un cookie. Un
+          # secret qui aurait échappé au job 2 n'a aucune raison d'avoir la
+          # forme d'un rapport.
+          if grep -qEi 'x-vercel-protection-bypass|vercel_automation_bypass|sk-[a-z0-9_-]{16,}|eyJ[a-z0-9_-]{20,}' commentaire.md; then
+            echo "::error::Le rapport contient une chaîne d'allure sensible. Publication refusée."
+            exit 1
+          fi
+
+          # Trace de ce qui a été testé, dans le commentaire lui-même.
+          {
+            echo ""
+            echo "<sub>Branche : \`${BRANCHE}\` · déploiement : ${URL_TESTEE}</sub>"
+          } >> commentaire.md
+
           gh pr comment "$PR" --body-file commentaire.md
 
-      # ---------------------------------------------------------------------
-      # 7. Sans secret : expliquer, sans rien tenter d'autre
-      # ---------------------------------------------------------------------
-      - name: Expliquer si le secret manque
-        if: steps.pret.outputs.configure != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ steps.cible.outputs.pr }}
-        run: |
-          {
-            echo "## Vérification de la Preview — non exécutée"
-            echo ""
-            echo "Le secret \`VERCEL_AUTOMATION_BYPASS_SECRET\` n'est pas configuré sur ce dépôt."
-            echo ""
-            echo "Pour l'activer, une seule fois :"
-            echo ""
-            echo "1. Vercel → projet **drivia** → **Settings** → **Deployment Protection**"
-            echo "2. Section **Protection Bypass for Automation** → **Generate Secret**"
-            echo "3. GitHub → **Settings → Secrets and variables → Actions → New repository secret**"
-            echo "   Nom : \`VERCEL_AUTOMATION_BYPASS_SECRET\`"
-            echo ""
-            echo "Ensuite, un simple nouveau commit sur cette pull request relance la vérification."
-            echo "Aucune autre manipulation n'est nécessaire."
-            echo ""
-            echo "*Méthode officielle Vercel, disponible sur tous les plans. Ce jeton ne permet"
-            echo "que de lire les déploiements de ce projet.*"
-          } > message.md
-          gh pr comment "$PR" --body-file message.md || true
+# =============================================================================
+# CE QUE CE FICHIER NE CONTIENT PAS, ET POURQUOI
+# =============================================================================
+#
+#   - `secrets: inherit`  : nulle part. Chaque job énumère ce qu'il reçoit, et
+#     deux des trois jobs déclarent `secrets: {}`.
+#   - `actions/checkout`  : nulle part. Aucun code du dépôt n'entre dans
+#     l'espace de travail, donc aucun `postinstall`, aucun script, aucun
+#     fichier de configuration de la branche vérifiée ne peut s'exécuter.
+#   - une commande de fusion ou de déploiement : nulle part. `contents: read`
+#     l'interdit de toute façon.
+#   - une interpolation `${{ }}` dans un bloc `run:` : les valeurs passent par
+#     `env:`, jamais par le texte du script.
