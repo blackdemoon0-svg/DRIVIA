@@ -25,3 +25,4 @@ pnpm-debug.log*
 # OS / Editor files
 .DS_Store
 Thumbs.db
+PREVIEW-PROBE.txt
