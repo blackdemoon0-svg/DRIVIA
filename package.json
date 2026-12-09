@@ -58,7 +58,8 @@
     "test:image-sql": "tsx scripts/sql/image-usage.sql.test.mjs",
     "test:dispatch": "tsx scripts/dispatch.test.mjs",
     "test:gateway": "tsx scripts/gateway.test.mjs",
-    "test:functions": "tsx scripts/dispatch.test.mjs && tsx scripts/gateway.test.mjs"
+    "test:functions": "tsx scripts/dispatch.test.mjs && tsx scripts/route-capture.test.mjs && tsx scripts/gateway.test.mjs",
+    "test:capture": "tsx scripts/route-capture.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

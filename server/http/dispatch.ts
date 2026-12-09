@@ -90,8 +90,9 @@ export function resolveHandler(
 /**
  * Fabrique un dispatcher pour une famille de routes.
  *
- * Le 404 nomme la route demandée — utile en recette — mais ne divulgue jamais
- * la liste des routes existantes.
+ * Le 404 nomme la route demandée et la famille qui l'a reçue — utile en
+ * recette, et seul moyen de diagnostiquer une panne de `request.path` depuis
+ * l'extérieur — mais ne divulgue jamais la liste des routes existantes.
  */
 export function createDispatcher(
   table: Record<string, RouteHandler>,
@@ -105,6 +106,12 @@ export function createDispatcher(
       response.setHeader("Cache-Control", "no-store, max-age=0");
       response.status(404).json({
         error: "unknown_route",
+        family,
+        // Le chemin effectivement reçu, tel que la plateforme l'a remis à la
+        // fonction. Sert uniquement au diagnostic : si `request.path` cessait
+        // d'être appliqué par Vercel, la réponse dirait « image-gw » au lieu
+        // de « image-status », et la cause serait lisible en une requête.
+        received: name === null ? null : `/${name}`,
         message: `Route ${family} inconnue${name ? ` : /${name}` : ""}.`,
       });
       return;

@@ -116,7 +116,36 @@ function fakeResponse() {
   const text = JSON.stringify(state.body);
   assert.ok(!text.includes("image-run"), "le message ne liste pas les routes existantes");
   assert.ok(text.includes("secret-endpoint"), "mais il nomme ce qui a été demandé");
+  assert.equal(state.body.received, "/secret-endpoint", "le chemin reçu est rapporté tel quel");
+  assert.equal(state.body.family, "image", "la famille qui a reçu la requête est nommée");
   pass("404 : nomme la demande sans énumérer les routes disponibles");
+}
+
+// ---------------------------------------------------------------------------
+// 3bis. Le symptôme d'une panne de `request.path` est identifiable à distance
+// ---------------------------------------------------------------------------
+{
+  // Si Vercel cessait d'appliquer la transformation `request.path`, toutes les
+  // URL publiques arriveraient à la fonction avec le chemin de la FONCTION
+  // (`/api/image-gw`) au lieu du chemin demandé (`/api/image-status`). Le
+  // dispatcher répondrait alors 404 en nommant `image-gw`. C'est exactement le
+  // symptôme à reconnaître en recette : ce test le fige pour qu'il reste
+  // reconnaissable, et vérifie qu'il ne peut pas être confondu avec un succès.
+  const dispatcher = createDispatcher({ image: () => {} }, "image");
+  const { response, state } = fakeResponse();
+  await dispatcher({ method: "GET", url: "/api/image-gw" }, response);
+
+  assert.equal(state.status, 404, "le chemin de la fonction n'est pas une route");
+  assert.equal(
+    state.body.received,
+    "/image-gw",
+    "la réponse dit que la fonction a reçu son propre nom : request.path n'a pas été appliqué",
+  );
+  assert.ok(
+    state.body.message.includes("image"),
+    "le message désigne la famille, pas une route",
+  );
+  pass("diagnostic : une panne de request.path produit un 404 qui la nomme");
 }
 
 // ---------------------------------------------------------------------------
