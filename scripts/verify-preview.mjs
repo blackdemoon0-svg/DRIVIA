@@ -69,7 +69,8 @@ Options
   --cookies-from-clipboard   Lit la session Vercel depuis le presse-papiers
   --cookies-prompt           Demande la session Vercel sans l'afficher
   --token-prompt             Demande un jeton Supabase, sans l'afficher
-  --job <uuid>               Identifiant d'un job existant (facultatif)
+  --job <uuid>               Remplit le paramètre ?job= par un UUID réel,
+                             pour une requête authentifiée si un jeton est fourni
   --json <fichier>           Écrit le rapport dans un fichier JSON
   --skip-voice               Ignore /api/voice-readiness
   --skip-chat                Ignore /api/chat
@@ -110,11 +111,24 @@ for (let i = 0; i < argv.length; i += 1) {
 }
 
 const origin = (positional[0] ?? "").replace(/\/+$/, "");
+
 const has = (flag) => options.has(flag);
 const valueOf = (flag) => (typeof options.get(flag) === "string" ? options.get(flag) : null);
 
 if (has("--allow-chat-auth")) {
   console.error("Cette option n'existe pas : aucun test n'envoie de chat authentifié.");
+  process.exit(2);
+}
+
+// UUID envoyé dans `?job=`. Par défaut un UUID valide mais inexistant : il
+// faut une valeur bien formée pour que la route réponde « job inconnu » (404)
+// plutôt que « identifiant invalide » (400), sans quoi les deux réponses
+// seraient confondues et la preuve de query string n'aurait aucun sens.
+// --job permet d'en fournir un réel, si un job existe ; ce n'est pas
+// nécessaire pour la démonstration.
+const jobId = (valueOf("--job") ?? "00000000-0000-4000-8000-000000000000").trim();
+if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) {
+  console.error("--job n'est pas un UUID valide. Omettre l'option pour utiliser la valeur par défaut.");
   process.exit(2);
 }
 
@@ -276,8 +290,12 @@ function record(status, name, verdict, detail) {
 async function call(path, { method = "GET", headers = {}, body, auth = false } = {}) {
   const init = { method, headers: { ...headers }, redirect: "manual" };
 
+  // Jamais les deux à la fois : quand le contournement d'automatisation est
+  // utilisé, la session navigateur n'a aucune raison de partir avec, et la
+  // faire voyager vers une origine distante est exactement ce qu'on veut
+  // éviter. Le contournement est exclusif.
   if (bypass) init.headers["x-vercel-protection-bypass"] = bypass;
-  if (cookies) init.headers["cookie"] = cookies;
+  else if (cookies) init.headers["cookie"] = cookies;
   if (auth && supabaseToken) init.headers["authorization"] = `Bearer ${supabaseToken}`;
   if (body !== undefined) {
     init.headers["content-type"] = "application/json";
@@ -346,9 +364,9 @@ section("0. Joignabilité et identité du déploiement");
     process.exit(3);
   }
 
-  if (probe.vercelLogin && !cookies) {
+  if (probe.vercelLogin) {
     console.error("\nLa Preview est protégée par Vercel Authentication.");
-    console.error("Aucune route n'est atteignable sans session. Voir --help pour la fournir.");
+    console.error("Aucune route n'est atteignable. Voir --help.");
     console.error("");
     console.error("Deux voies autorisées, aucune n'est un contournement :");
     console.error("  · en CI — fournir VERCEL_AUTOMATION_BYPASS_SECRET (méthode officielle Vercel) ;");
@@ -434,7 +452,7 @@ section("1. Les six routes d'image");
   // `auth: true` : c'est la seule sonde qui envoie le jeton Supabase, et elle
   // seule. Les autres routes n'en ont pas besoin et n'en reçoivent pas.
   const r = await call("/api/image-status", { auth: true });
-  const r2 = await call("/api/image-status?job=00000000-0000-4000-8000-000000000000", { auth: true });
+  const r2 = await call(`/api/image-status?job=${jobId}`, { auth: true });
   if (!blocked(r)) {
     const routed = !(r.status === 404 && r.json?.error === "unknown_route");
     record(r.status, "GET /image-status", routed ? "PASS" : "FAIL",
@@ -468,7 +486,7 @@ section("1. Les six routes d'image");
 
 // 1.f — image-file : route servie, paramètre non ignoré.
 {
-  const r = await call("/api/image-file?job=00000000-0000-4000-8000-000000000000");
+  const r = await call(`/api/image-file?job=${jobId}`);
   if (!blocked(r)) {
     const routed = !(r.status === 404 && r.json?.error === "unknown_route");
     record(r.status, "GET /image-file?job=", routed ? "PASS" : "FAIL",
@@ -630,7 +648,16 @@ if (markdownPath) {
     lignesMd.push("|---|---|---|---|");
     for (const row of sec.rows) {
       const ico = row.verdict === "PASS" ? "✅" : row.verdict === "FAIL" ? "❌" : "⚠️";
-      const detail = String(row.detail).replace(/\|/g, "\\|").slice(0, 180);
+      // Un tableau Markdown se termine à la première ligne : un saut de ligne
+      // dans un détail casse tout le commentaire, que GitHub refuse alors
+      // d'afficher. On neutralise donc sauts de ligne et caractères de
+      // contrôle. Les barres verticales sont échappées, sinon elles cassent
+      // les colonnes.
+      const detail = String(row.detail)
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/[\u0000-\u001f\u007f]/g, "")
+        .replace(/\|/g, "\\|")
+        .slice(0, 180);
       lignesMd.push(`| ${ico} ${row.verdict} | ${row.status} | ${row.name} | ${detail} |`);
     }
     lignesMd.push("");
